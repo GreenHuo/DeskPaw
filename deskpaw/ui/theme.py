@@ -12,13 +12,27 @@ from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout
 from deskpaw.core.resources import asset_path
 
 STYLE = """
-QDialog { background: #f7f5f0; }
-QWidget { color: #302c28; font-family: 'PingFang SC'; font-size: 13px; }
+QDialog { background: #faf8f4; }
+QWidget { color: #33271f; font-family: 'PingFang SC'; font-size: 13px; }
 QLabel { background: transparent; }
 QLabel#Title { font-size: 22px; font-weight: 600; }
 QLabel#SectionTitle { font-size: 14px; font-weight: 600; }
-QLabel#Muted { color: #817b72; font-size: 12px; }
+QLabel#Muted { color: #726b63; font-size: 12px; }
 QLabel#Badge { color: #9b623c; background: #f7e8d7; border-radius: 10px; padding: 4px 10px; font-size: 11px; }
+QLabel#Brand { font-size: 19px; font-weight: 700; }
+QLabel#Presence { background: #e4f0dc; color: #3e6745; font-size: 11px; border-radius: 10px; padding: 3px 9px; }
+QLabel#Metric, QLabel#GameName { font-size: 13px; font-weight: 500; }
+QLabel#MetricValue { color: #76513a; font-size: 12px; font-weight: 600; }
+QFrame#Profile { border-radius: 19px; background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ffecd5, stop:1 #f9d7b4); }
+QFrame#Profile QProgressBar { background: #fff9f1; }
+QFrame#Profile QProgressBar::chunk { background: #d76b34; border-radius: 3px; }
+QFrame#Profile QProgressBar#Satiety::chunk { background: #6587ab; }
+QFrame#Profile QProgressBar#Closeness::chunk { background: #658d74; }
+QFrame#Composer { background: white; border: 1px solid #e2d8cd; border-radius: 16px; }
+QFrame#Composer QPlainTextEdit { border: none; padding: 4px 6px; }
+QFrame#Divider { background: #e9e2d9; }
+QPushButton#StopGame { background: transparent; color: #a44924; border: none; padding: 0 3px; }
+QPushButton#StopGame:hover { color: #782e13; }
 QFrame#EmotionBadge { background: #f7e8d7; border: none; border-radius: 9px; }
 QFrame#EmotionBadge QLabel { color: #9b623c; font-size: 11px; }
 QFrame#Card { background: #ffffff; border: 1px solid #e9e4db; border-radius: 14px; }
@@ -26,17 +40,17 @@ QPushButton, QToolButton { background: #ffffff; border: 1px solid #e4ded3; borde
 QPushButton:hover, QToolButton:hover { background: #fff5e8; border-color: #d3b18d; }
 QPushButton:pressed, QToolButton:pressed { background: #f5e7d5; }
 QPushButton:disabled, QToolButton:disabled { color: #a7a196; background: #f1eee8; border-color: #e8e3da; }
-QPushButton#Primary { background: #c97b43; color: white; border-color: #c97b43; }
-QPushButton#Primary:hover { background: #b86b35; border-color: #b86b35; }
+QPushButton#Primary { background: #b95324; color: white; border-color: #b95324; }
+QPushButton#Primary:hover { background: #a4481f; border-color: #a4481f; }
 QPushButton#Primary:disabled { background: #d9b79d; border-color: #d9b79d; color: #fff8f2; }
-QPushButton#Quiet { background: transparent; border-color: transparent; color: #817b72; }
-QPushButton#Quiet:hover { background: #ece7de; color: #302c28; }
+QPushButton#Quiet { background: transparent; border-color: transparent; color: #726b63; }
+QPushButton#Quiet:hover { background: #ece7de; color: #33271f; }
 QPushButton#GameTile { text-align: left; padding: 0; background: #fff; border-radius: 12px; }
 QPushButton#GameTile:hover { background: #fff6eb; }
 QPushButton#Chip { padding: 6px 11px; font-size: 12px; background: #f0ece4; border: none; border-radius: 12px; }
 QPushButton#Chip:hover { background: #f5e3ce; }
-QLineEdit, QPlainTextEdit, QSpinBox { background: #ffffff; border: 1px solid #e4ded3; border-radius: 9px; padding: 9px 11px; selection-background-color: #eed0ad; color: #302c28; }
-QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus { border-color: #c97b43; }
+QLineEdit, QPlainTextEdit, QSpinBox { background: #ffffff; border: 1px solid #e4ded3; border-radius: 9px; padding: 9px 11px; selection-background-color: #eed0ad; color: #33271f; }
+QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus { border-color: #b95324; }
 QScrollArea { background: transparent; border: none; }
 QScrollArea > QWidget > QWidget { background: transparent; }
 QScrollBar:vertical { background: transparent; width: 7px; margin: 4px 0; }
@@ -44,14 +58,14 @@ QScrollBar::handle:vertical { background: #d9d2c7; border-radius: 3px; min-heigh
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
 QTabWidget::pane { border: none; margin-top: 14px; }
-QTabBar::tab { padding: 9px 21px; background: #ece7de; color: #817b72; border-radius: 8px; margin-right: 6px; }
+QTabBar::tab { padding: 9px 21px; background: #ece7de; color: #726b63; border-radius: 8px; margin-right: 6px; }
 QTabBar::tab:selected { background: #ffffff; color: #9b623c; }
 QCheckBox { spacing: 9px; padding: 5px 0; }
 QCheckBox::indicator { width: 17px; height: 17px; border: 1px solid #d8cfc1; border-radius: 5px; background: white; }
-QCheckBox::indicator:checked { background: #c97b43; border: 4px solid #f0d4b9; }
+QCheckBox::indicator:checked { background: #b95324; border: 4px solid #f0d4b9; }
 QSlider::groove:horizontal { height: 5px; background: #e9e2d7; border-radius: 2px; }
-QSlider::sub-page:horizontal { background: #c97b43; border-radius: 2px; }
-QSlider::handle:horizontal { width: 16px; margin: -6px 0; border: 1px solid #c97b43; border-radius: 8px; background: #fff; }
+QSlider::sub-page:horizontal { background: #b95324; border-radius: 2px; }
+QSlider::handle:horizontal { width: 16px; margin: -6px 0; border: 1px solid #b95324; border-radius: 8px; background: #fff; }
 QProgressBar { border: none; background: #eee8de; border-radius: 3px; max-height: 6px; }
 QProgressBar::chunk { background: #d49865; border-radius: 3px; }
 QProgressBar#Closeness::chunk { background: #99a78d; }
@@ -64,7 +78,7 @@ QMenu::separator { height: 1px; background: #e9e3d9; margin: 5px 8px; }
 
 
 STYLE += (
-    'QCheckBox::indicator:checked { border: 1px solid #c97b43; image: url("'
+    'QCheckBox::indicator:checked { border: 1px solid #b95324; image: url("'
     + str(asset_path("ui-check.svg"))
     + '"); }'
 )
@@ -237,6 +251,17 @@ def icon(name: str, color: str = "#9b623c", size: int = 22) -> QIcon:
     elif name == "quit":
         line(12, 2, 12, 11)
         p.drawArc(QRectF(3, 3, 18, 18), 135 * 16, 270 * 16)
+    elif name == "attach":
+        path = QPainterPath()
+        path.moveTo(19, 11)
+        path.lineTo(11, 19)
+        path.cubicTo(5, 25, -1, 17, 4, 12)
+        path.lineTo(13, 3)
+        path.cubicTo(17, -1, 23, 4, 19, 8)
+        path.lineTo(10, 17)
+        path.cubicTo(8, 19, 5, 16, 7, 14)
+        path.lineTo(15, 6)
+        p.drawPath(path)
     elif name == "send":
         path = QPainterPath()
         path.moveTo(3, 3)
@@ -250,6 +275,7 @@ def icon(name: str, color: str = "#9b623c", size: int = 22) -> QIcon:
     return QIcon(pixmap)
 
 
+@lru_cache(maxsize=8)
 def avatar(size: int = 48) -> QPixmap:
     canvas = QPixmap(size * 2, size * 2)
     canvas.setDevicePixelRatio(2)

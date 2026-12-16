@@ -9,6 +9,15 @@ from pathlib import Path
 
 
 class ArchitectureTests(unittest.TestCase):
+    def test_decisions_physics_motion_and_conversation_import_without_qt(self):
+        script = """
+import sys
+sys.modules["PySide6"] = None
+from deskpaw.pet import behavior, fetch, motion
+from deskpaw.services.conversation import ConversationRequest
+"""
+        subprocess.run([sys.executable, "-c", script], check=True, timeout=10)
+
     def test_backend_layers_do_not_import_application_widgets(self):
         package = Path(__file__).resolve().parents[1] / "deskpaw"
         for layer in ("core", "config", "services", "integrations", "knowledge", "platform"):

@@ -7,17 +7,40 @@ import random
 import time
 
 from PySide6.QtCore import QPoint
-from PySide6.QtGui import (
-    QCursor,
-)
+from PySide6.QtGui import QCursor
 
 from deskpaw.pet.ball import BallWindow
 from deskpaw.pet.toys import LightWindow, SnackWindow
 from deskpaw.ui.gomoku import GomokuDialog
 
+from .fetch import FetchArea, Flight, can_catch, running_step
+
 
 class PetGamesMixin:
     """Internal behavior of PetWindow; state and Qt lifetime belong to the window."""
+
+    def _init_games(self) -> None:
+        self.game_mode = "off"
+        self.game_bounds = None
+        self.game_until = 0.0
+        self.gomoku: GomokuDialog | None = None
+        self.light: LightWindow | None = None
+        self.light_catches = 0
+        self.light_last_target: QPoint | None = None
+        self.light_ready_at = 0.0
+        self.snacks: SnackWindow | None = None
+        self.snack_answer = 0
+        self.snack_selected: int | None = None
+        self.snack_opened: set[int] = set()
+        self.ball: BallWindow | None = None
+        self.toy_kind = "ball"
+        self.fetch_home_x = 0
+        self.fetch_home_y = 0
+        self.ball_x = 0.0
+        self.ball_y = 0.0
+        self.ball_vx = 0.0
+        self.ball_vy = 0.0
+        self.ball_wait_until = 0.0
 
     def start_gomoku_game(self) -> None:
         if self.game_mode == "gomoku" and self.gomoku is not None:
@@ -53,7 +76,6 @@ class PetGamesMixin:
             return
         self.toy_kind = kind
         self.bond.reward("frisbee" if kind == "frisbee" else "ball")
-        self._interact("happy")
         self.fetch_home_x = self.x()
         self.fetch_home_y = self.y()
         if self.ball is None:
@@ -68,44 +90,45 @@ class PetGamesMixin:
         self._throw_ball()
         self.say("飞盘来啦！看我接住！" if kind == "frisbee" else "球飞出去啦，等我捡回来！", 2)
 
+    def _fetch_area(self) -> FetchArea:
+        return FetchArea(*self.game_bounds.getCoords(), self.ball.width(), self.ball.height())
+
+    def _set_flight(self, flight: Flight) -> None:
+        self.ball_x, self.ball_y, self.ball_vx, self.ball_vy = flight
+
     def _throw_ball(self, vx: float | None = None, vy: float | None = None) -> None:
         if self.ball is None:
             return
         self.game_bounds = self._screen().availableGeometry()
-        self.ball_x = float(
-            max(
-                self.game_bounds.left(),
-                min(self.game_bounds.right() - self.ball.width() + 1, self.ball.x()),
-            )
-        )
-        self.ball_y = float(
-            max(
-                self.game_bounds.top(),
-                min(self.game_bounds.bottom() - self.ball.height() + 1, self.ball.y()),
-            )
-        )
-        left_room = self.ball_x - self.game_bounds.left()
-        right_room = self.game_bounds.right() - self.ball_x - self.ball.width()
-        if min(left_room, right_room) < 180:
-            direction = 1 if right_room > left_room else -1
-        else:
-            direction = random.choice((-1, 1))
-        self.ball_vx = direction * random.uniform(320, 480) if vx is None else vx
-        self.ball_vy = -random.uniform(700, 950) if vy is None else vy
+        self._set_flight(self._fetch_area().launch(self.ball.x(), self.ball.y(), vx, vy))
         self.game_mode = "flying"
-        self._set_state("fetch")
         self.walk_distance = 0
+        self.direction = 1 if self.ball_vx > 0 else -1
+        self._interact("fetch")
+
+    def game_block_reason(self) -> str:
+        steps = []
+        if self.desktop.paused:
+            steps.append("恢复活动")
+        if self.desktop.locked:
+            steps.append("解锁位置")
+        return "请先" + "、".join(steps) if steps else ""
 
     def _prepare_game(self) -> bool:
-        if self.desktop.paused or self.desktop.locked:
-            self.say("先恢复活动、解锁位置，再一起玩吧！")
+        reason = self.game_block_reason()
+        if reason:
+            self.say(reason)
             return False
         self._cancel_game()
+        if self._hidden:
+            self.show_pet()
         if self.perch is not None:
             self._leave_perch(to_desktop=False)
         self._rest_y = self.y()
         self.drop_from_y = None
         self.dragging = False
+        self._update_cursor()
+        self.press_global = None
         self._sync_ground_span()
         self.game_bounds = self._screen().availableGeometry()
         self.move(
@@ -129,11 +152,12 @@ class PetGamesMixin:
             return
         self.fetch_home_x = self.x()
         self.fetch_home_y = self.y()
-        self._interact("happy")
         self._throw_ball(vx, vy)
         self.say("再来一次！", 1.4)
 
     def _cancel_game(self) -> None:
+        self._cancel_clicks()
+        was_playing = self.game_mode != "off"
         self.game_mode = "off"
         if self.gomoku is not None:
             self.gomoku.stop()
@@ -146,6 +170,8 @@ class PetGamesMixin:
         self.snack_selected = None
         if self.state == "fetch":
             self._set_state("idle")
+        if was_playing:
+            self.controls_changed.emit()
 
     def stop_game(self) -> None:
         self._cancel_game()
@@ -216,16 +242,19 @@ class PetGamesMixin:
             if target_y is None
             else max(bounds.top(), min(bounds.bottom() - self.normal_height + 1, target_y))
         )
-        dx, dy = target_x - self.x(), target_y - self.y()
-        distance = math.hypot(dx, dy)
-        if distance <= 5:
+        step = running_step((self.x(), self.y()), (target_x, target_y), self.settings.scale, dt)
+        if step is None:
             return True
-        if abs(dx) > 1:
-            self.direction = 1 if dx > 0 else -1
-        step = min(distance, max(220, 280 * self.settings.scale / 100) * dt)
-        candidate = QPoint(
-            round(self.x() + dx / distance * step), round(self.y() + dy / distance * step)
-        )
+        dx = target_x - self.x()
+        if abs(dx) > 5 and dx * self.direction < 0:
+            if self.state == "fetch":
+                now = time.monotonic()
+                previous, motion, interrupted = self._transition_source(now)
+                self.direction *= -1
+                self._begin_pose_transition(previous, motion, snapshot=interrupted, started=now)
+            else:
+                self.direction *= -1
+        candidate = QPoint(*step)
         self.walk_distance += math.hypot(candidate.x() - self.x(), candidate.y() - self.y())
         self._rest_y = candidate.y()
         self.move(candidate)
@@ -299,9 +328,12 @@ class PetGamesMixin:
         self.snacks.reveal(index, found)
         self.snack_selected = None
         if found:
-            self.bond.reward("snack")
-            self._interact("eat")
-            self.say("闻到啦！零食在这里！", 3)
+            if self.bond.reward("snack"):
+                self._interact("eat")
+                self.say("闻到啦！零食在这里！", 3)
+            else:
+                self._interact("satisfied")
+                self.say("找到啦！吃饱了，先收起来。", 3)
             self.game_mode = "snack_done"
             self.game_until = now + 3
         else:
@@ -310,103 +342,89 @@ class PetGamesMixin:
             self.game_mode = "snack_wait"
 
     def _update_game(self, now: float, dt: float) -> None:
-        if self.game_mode == "gomoku":
-            return
-        if self.game_mode == "light":
+        mode = self.game_mode
+        if mode == "light":
             self._update_light(now, dt)
-            return
-        if self.game_mode.startswith("snack_"):
+        elif mode.startswith("snack_"):
             self._update_snacks(now, dt)
+        elif self.ball is None or self.game_bounds is None:
             return
-        if self.ball is None or self.game_bounds is None:
+        elif mode == "flying":
+            self._update_flight(now, dt)
+        elif mode == "chasing":
+            self._chase_toy(now, dt)
+        elif mode == "catching" and now >= self.ball_wait_until:
+            self.game_mode = "returning"
+            self._set_state("fetch")
+        elif mode == "returning":
+            self._return_toy(now, dt)
+        elif mode == "waiting" and now >= self.ball_wait_until:
+            self._cancel_game()
+
+    def _update_flight(self, now: float, dt: float) -> None:
+        area = self._fetch_area()
+        frisbee = self.toy_kind == "frisbee"
+        current = Flight(self.ball_x, self.ball_y, self.ball_vx, self.ball_vy)
+        flight = area.advance(current, dt, frisbee=frisbee)
+        center_x = flight.x + area.toy_width / 2
+        center_y = flight.y + area.toy_height / 2
+        target_x, target_y = self._game_target(center_x, center_y)
+        self._run_to(target_x, dt, target_y)
+        if frisbee:
+            self.ball.spin += dt * 10
+            self.ball.update()
+
+        # Test against the head after moving. An air catch takes priority over landing.
+        height = self.pet_pixmap.height()
+        head_y = self.y() + self.pet_y + height * 0.3
+        if can_catch(
+            now - self.state_since,
+            center_x - self.x() - self.width() / 2,
+            center_y - head_y,
+            height,
+        ):
+            self._set_flight(flight)
+            self.ball.hide()
+            self.game_mode = "catching"
+            self.ball_wait_until = now + 0.7
+            self._interact("bounce")
+            self.say("跳起来接住飞盘啦！" if frisbee else "追到球啦！", 1.5)
             return
-        if self.game_mode == "flying":
-            frisbee = self.toy_kind == "frisbee"
-            self.ball_vy += (360 if frisbee else 700) * dt
-            self.ball_x += self.ball_vx * dt
-            self.ball_y += self.ball_vy * dt
-            left = self.game_bounds.left()
-            right = self.game_bounds.right() - self.ball.width() + 1
-            if self.ball_x < left or self.ball_x > right:
-                self.ball_x = max(left, min(right, self.ball_x))
-                self.ball_vx *= -0.65
-            if self.ball_y < self.game_bounds.top():
-                self.ball_y = float(self.game_bounds.top())
-                self.ball_vy = abs(self.ball_vy) * 0.5
-            floor = self.game_bounds.bottom() - self.ball.height() + 1
-            target_x, target_y = self._game_target(
-                self.ball_x + self.ball.width() / 2, self.ball_y + self.ball.height() / 2
-            )
-            self._run_to(target_x, dt, target_y)
-            if frisbee:
-                self.ball.spin += dt * 10
-                self.ball.update()
-            if now - self.state_since > 0.2:
-                head_y = self.y() + self.pet_y + self.pet_pixmap.height() * 0.3
-                near_x = abs(self.ball_x + self.ball.width() / 2 - self.x() - self.width() / 2) < 24
-                near_y = abs(self.ball_y + self.ball.height() / 2 - head_y) < max(
-                    36, self.pet_pixmap.height() * 0.45
-                )
-                if near_x and near_y:
-                    self.ball.hide()
-                    self.game_mode = "catching"
-                    self.ball_wait_until = now + 0.7
-                    self._interact("bounce")
-                    self.say("跳起来接住飞盘啦！" if frisbee else "追到球啦！", 1.5)
-                    return
-            if self.ball_y >= floor:
-                self.ball_y = floor
-                if self.ball_vy > 110:
-                    self.ball_vy *= -0.32
-                    self.ball_vx *= 0.72
-                else:
-                    self.ball_vx = 0
-                    self.ball_vy = 0
-                    self.game_mode = "chasing"
-                    self.roam_started = now
-                    self.walk_distance = 0
-                    self._set_state("fetch")
-                    self.say("我来捡球！", 1.3)
-            self.ball.move(round(self.ball_x), round(self.ball_y))
-            return
-        if self.game_mode == "waiting":
-            if now >= self.ball_wait_until:
-                self._cancel_game()
-            return
-        if self.game_mode == "catching":
-            if now >= self.ball_wait_until:
-                self.game_mode = "returning"
-                self._set_state("fetch")
-            return
-        if self.game_mode not in {"chasing", "returning"}:
-            return
-        if self.game_mode == "chasing":
-            target_x, target_y = self._game_target(
-                self.ball.x() + self.ball.width() / 2, self.ball.y() + self.ball.height() / 2
-            )
-        else:
-            target_x = self.fetch_home_x
-            target_y = self.fetch_home_y
+
+        flight, stopped = flight.land(area.floor)
+        self._set_flight(flight)
+        if stopped:
+            self.game_mode = "chasing"
+            self.roam_started = now
+            self.say("我来捡球！", 1.3)
+        self.ball.move(round(flight.x), round(flight.y))
+
+    def _chase_toy(self, now: float, dt: float) -> None:
+        target_x, target_y = self._game_target(
+            self.ball.x() + self.ball.width() / 2, self.ball.y() + self.ball.height() / 2
+        )
         if not self._run_to(target_x, dt, target_y):
             return
-        if self.game_mode == "chasing":
-            self.ball.hide()
-            self.game_mode = "returning"
-            self._effect_event("fetch_stop")
-            self.roam_started = now
-            self.say("捡到飞盘啦！" if self.toy_kind == "frisbee" else "找到球啦！", 1.3)
-        else:
-            self.game_mode = "waiting"
-            self.ball_wait_until = now + 14
-            self.ball.move(
-                self.x() + self.width() // 2,
-                self.y() + self.normal_height - self.floor_padding - self.ball.height(),
-            )
-            self.ball.show()
-            self._interact("happy")
-            self.say(
-                "带回来啦！拖飞盘再丢一次。"
-                if self.toy_kind == "frisbee"
-                else "接住啦！拖球再丢一次。",
-                3,
-            )
+        self.ball.hide()
+        self.game_mode = "returning"
+        self._effect_event("fetch_stop")
+        self.roam_started = now
+        self.say("捡到飞盘啦！" if self.toy_kind == "frisbee" else "找到球啦！", 1.3)
+
+    def _return_toy(self, now: float, dt: float) -> None:
+        if not self._run_to(self.fetch_home_x, dt, self.fetch_home_y):
+            return
+        self.game_mode = "waiting"
+        self.ball_wait_until = now + 14
+        self.ball.move(
+            self.x() + self.width() // 2,
+            self.y() + self.normal_height - self.floor_padding - self.ball.height(),
+        )
+        self.ball.show()
+        self._interact("happy")
+        self.say(
+            "带回来啦！拖飞盘再丢一次。"
+            if self.toy_kind == "frisbee"
+            else "接住啦！拖球再丢一次。",
+            3,
+        )

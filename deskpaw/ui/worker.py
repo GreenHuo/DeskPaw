@@ -1,4 +1,4 @@
-"""Background retrieval, chat requests and tool-approval signals."""
+"""Run one conversation request in a Qt thread and relay approval decisions."""
 
 from __future__ import annotations
 
@@ -7,13 +7,10 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
-from deskpaw.config import (
-    Settings,
-)
+from deskpaw.config import Settings
 from deskpaw.core.bond import Bond
 from deskpaw.knowledge import KnowledgeService
-from deskpaw.services.agent import run_excel_agent, run_tool_agent
-from deskpaw.services.ai import chat_response
+from deskpaw.services.conversation import ConversationRequest
 
 
 class ChatWorker(QThread):
@@ -33,21 +30,19 @@ class ChatWorker(QThread):
         knowledge: KnowledgeService | None = None,
     ) -> None:
         super().__init__()
-        self.settings = settings
-        self.knowledge = knowledge if knowledge is not None else KnowledgeService()
-        self.key = key
-        self.history = history
-        self.bond = bond if bond is not None else Bond()
-        self.workbook_path = workbook_path
+        self._request = ConversationRequest(
+            settings, key, history, bond, workbook_path, knowledge=knowledge
+        )
         self._approval_event = threading.Event()
-        self._approved = False
+        self._approved: bool | None = None
 
     def _await_approval(self, description: str) -> bool:
         self._approval_event.clear()
-        self.approval_requested.emit(description)
-        if not self._approval_event.wait(300):
+        # Shutdown can decline a pending turn before the model requests a tool.
+        if self._approved is False:
             return False
-        return self._approved
+        self.approval_requested.emit(description)
+        return self._approval_event.wait(300) and self._approved is True
 
     def resolve_approval(self, approved: bool) -> None:
         self._approved = approved
@@ -55,51 +50,7 @@ class ChatWorker(QThread):
 
     def run(self) -> None:
         try:
-            query = next(
-                (item["content"] for item in reversed(self.history) if item["role"] == "user"), ""
-            )
-            knowledge_context = self.knowledge.context_for(query)
-            has_external_tools = any(server.enabled for server in self.settings.mcp_servers) or any(
-                server.enabled for server in self.settings.mcp_http_servers
-            )
-            is_excel = (
-                self.workbook_path is not None and self.workbook_path.suffix.lower() == ".xlsx"
-            )
-            if self.workbook_path is None and not has_external_tools:
-                response = chat_response(
-                    self.settings.base_url,
-                    self.settings.model,
-                    self.key,
-                    self.history,
-                    self.bond.mood,
-                    self.bond.intimacy,
-                    self.settings.persona(),
-                    knowledge_context=knowledge_context,
-                )
-            elif is_excel and not has_external_tools:
-                response = run_excel_agent(
-                    self.settings,
-                    self.key,
-                    self.history,
-                    self.workbook_path,
-                    self._await_approval,
-                    self.progress.emit,
-                    self.bond.mood,
-                    self.bond.intimacy,
-                    knowledge_context=knowledge_context,
-                )
-            else:
-                response = run_tool_agent(
-                    self.settings,
-                    self.key,
-                    self.history,
-                    self.workbook_path,
-                    self._await_approval,
-                    self.progress.emit,
-                    self.bond.mood,
-                    self.bond.intimacy,
-                    knowledge_context=knowledge_context,
-                )
+            response = self._request.run(self._await_approval, self.progress.emit)
             self.answered.emit(response)
         except Exception as exc:  # Keep network failures in the chat window.
             self.failed.emit(str(exc))

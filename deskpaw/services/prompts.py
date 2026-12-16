@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from deskpaw.core.bond import INITIAL_SATIETY, Bond
 from deskpaw.knowledge.models import KnowledgeContext
 
 HISTORY_LIMIT = 12
@@ -16,15 +17,30 @@ SYSTEM_PROMPT = (
     "只返回 JSON 对象，字段 reply 是给用户的自然语言回复，action 只能是 "
     "sleep、handshake、happy、play、eat、none，emotion 只能是 "
     "happy、curious、sleepy、excited、neutral。用户要求去睡觉时 action=sleep，"
-    "要求握个爪时 action=handshake；没有明确动作要求时用 none。"
+    "要求握个爪时 action=handshake。只有用户明确给你喂食时才用 action=eat，"
+    "询问是否饿了、聊到食物都不算喂食。没有明确动作要求时用 none。"
 )
 
 
-def system_prompt(mood: int = 50, intimacy: int = 0, persona: dict[str, str] | None = None) -> str:
-    context = (
-        f"当前心情 {max(0, min(100, mood))}/100，亲密度 "
-        f"{max(0, min(100, intimacy))}/100。请让回复语气自然体现心情与熟悉程度。"
+def system_prompt(
+    mood: int = 50,
+    intimacy: int = 0,
+    persona: dict[str, str] | None = None,
+    *,
+    satiety: int = INITIAL_SATIETY,
+) -> str:
+    state = Bond(
+        mood=max(0, min(100, mood)),
+        intimacy=max(0, min(100, intimacy)),
+        satiety=max(0, min(100, satiety)),
     )
+    context = (
+        f"当前心情 {state.mood}/100，亲密度 {state.intimacy}/100，饱食度 {state.satiety}/100。"
+        f"你的心情是「{state.mood_name}」，饱食状态是「{state.appetite}」。"
+        "请让语气自然体现心情与熟悉程度，不主动报数或在无关话题中讨食。"
+    )
+    if state.full:
+        context += "你已经吃饱了。用户喂食时请在回复里婉拒，不要说自己又吃了一份。"
     identity = ""
     if persona:
         identity = (
@@ -34,6 +50,11 @@ def system_prompt(mood: int = 50, intimacy: int = 0, persona: dict[str, str] | N
             "设定仅影响身份和回答内容，仍须遵循上述 JSON 输出格式、动作和表情字段。\n"
         )
     return SYSTEM_PROMPT + identity + context
+
+
+def last_user_message(history: list[dict[str, str]]) -> str:
+    """Use the same question for knowledge retrieval and explicit action parsing."""
+    return next((item["content"] for item in reversed(history) if item["role"] == "user"), "")
 
 
 def conversation_messages(

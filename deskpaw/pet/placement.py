@@ -5,14 +5,43 @@ from __future__ import annotations
 import time
 
 from PySide6.QtCore import QPoint, QSize
-from PySide6.QtWidgets import QApplication, QMenu
+from PySide6.QtWidgets import QApplication
 
 from deskpaw.platform.surfaces import WindowSurface
-from deskpaw.ui.theme import add_action, icon
+
+
+def snap_target(
+    surfaces: list[WindowSurface], anchors: list[tuple[float, int]], width: int
+) -> tuple[WindowSurface, float] | None:
+    """Try the pointer before the paws. Occluded title bars cannot receive drops."""
+    for x, y in anchors:
+        for index, surface in enumerate(surfaces):
+            rect = surface.rect
+            if rect.width() < width or not rect.left() <= x <= rect.right():
+                continue
+            edge = QPoint(round(x), rect.top())
+            if abs(y - edge.y()) > 40 or any(
+                front.rect.contains(edge) for front in surfaces[:index]
+            ):
+                continue
+            ratio = (x - width / 2 - rect.left()) / max(1, rect.width() - width)
+            return surface, ratio
+    return None
 
 
 class PetPlacementMixin:
     """Internal behavior of PetWindow; state and Qt lifetime belong to the window."""
+
+    def _init_placement(self) -> None:
+        self.perch: WindowSurface | None = None
+        self.perch_ratio = self.desktop.perch_ratio
+        self.perch_overlap = 0
+        self._rest_y: int | None = None
+        self._position_ready = False
+        self._hidden = False
+        self.drop_from_y: int | None = None
+        self.drop_started = 0.0
+        self.drop_duration = 0.36
 
     def _screen(self):
         body_y = (
@@ -35,32 +64,34 @@ class PetPlacementMixin:
             self.resize(self.width(), height)
         self._update_mask()
 
+    def _find_perch(self, identifier: int, pid: int) -> WindowSurface | None:
+        return next(
+            (
+                window
+                for window in self.window_provider.windows()
+                if window.identifier == identifier and window.pid == pid
+            ),
+            None,
+        )
+
     def _place_initially(self) -> None:
-        if self.desktop.positioned:
-            self.move(self.desktop.restore(QApplication.screens(), self.size()))
-            self._rest_y = self.y()
-            if self.desktop.perch_id:
-                surface = next(
-                    (
-                        window
-                        for window in self.window_provider.windows()
-                        if window.identifier == self.desktop.perch_id
-                        and window.pid == self.desktop.perch_pid
-                    ),
-                    None,
-                )
-                if surface is not None:
-                    self.perch = surface
-                    self._resize_pet()
-                    self.move(self._perch_position(surface))
-                    self._set_state("perch")
-                    self._pose_transition = None
-                else:
-                    self._rest_y = None
-                    self.move(self.x(), self._floor_y())
+        if not self.desktop.positioned:
+            rect = QApplication.primaryScreen().availableGeometry()
+            self.move(rect.right() - self.width() - 60, rect.bottom() - self.height() + 1)
             return
-        rect = QApplication.primaryScreen().availableGeometry()
-        self.move(rect.right() - self.width() - 60, rect.bottom() - self.height() + 1)
+        self.move(self.desktop.restore(QApplication.screens(), self.size()))
+        self._rest_y = self.y()
+        if not self.desktop.perch_id:
+            return
+        self.perch = self._find_perch(self.desktop.perch_id, self.desktop.perch_pid)
+        if self.perch is None:
+            self._rest_y = None
+            self.move(self.x(), self._floor_y())
+            return
+        self._resize_pet()
+        self.move(self._perch_position(self.perch))
+        self._set_state("perch")
+        self._clear_pose_transition()
 
     def moveEvent(self, event) -> None:  # noqa: N802
         super().moveEvent(event)
@@ -91,6 +122,7 @@ class PetPlacementMixin:
         self._cancel_game()
         self.drop_from_y = None
         self.dragging = False
+        self._update_cursor()
         self.press_global = None
         self.roam_until = 0
         if self.perch is not None:
@@ -101,7 +133,7 @@ class PetPlacementMixin:
             self._sync_ground_span()
         self._save_position()
 
-    def hide_pet(self) -> None:
+    def _stop_movement(self) -> None:
         self._cancel_game()
         self.roam_until = 0
         self.drop_from_y = None
@@ -110,6 +142,10 @@ class PetPlacementMixin:
         if self.perch is None:
             self._rest_y = self.y()
         self._sync_ground_span()
+        self._update_cursor()
+
+    def hide_pet(self) -> None:
+        self._stop_movement()
         self._save_position()
         self._hidden = True
         self.tick_timer.stop()
@@ -122,12 +158,13 @@ class PetPlacementMixin:
 
     def show_pet(self) -> None:
         self._hidden = False
+        self._update_cursor()
         self.last_tick_at = time.monotonic()
         self._follow_perch()
         self._interact("perch" if self.perch else "idle")
         self.show()
         self.raise_()
-        self.tick_timer.start(16)
+        self.tick_timer.start()
         self.controls_changed.emit()
 
     def toggle_visibility(self) -> None:
@@ -135,12 +172,7 @@ class PetPlacementMixin:
 
     def set_paused(self, paused: bool) -> None:
         self.desktop.paused = paused
-        self._cancel_game()
-        self.roam_until = 0
-        self.drop_from_y = None
-        if self.perch is None:
-            self._rest_y = self.y()
-        self._sync_ground_span()
+        self._stop_movement()
         self._interact("perch" if self.perch else "idle")
         self.say("活动已暂停。" if paused else "我回来啦，继续陪你！")
         self._save_position()
@@ -149,18 +181,25 @@ class PetPlacementMixin:
     def set_locked(self, locked: bool) -> None:
         self.desktop.locked = locked
         if locked:
-            self._cancel_game()
-            self.roam_until = 0
-            self.drop_from_y = None
-            self.dragging = False
-            self.press_global = None
-            if self.perch is None:
-                self._rest_y = self.y()
-            self._sync_ground_span()
+            self._stop_movement()
             self._interact("perch" if self.perch else "idle")
+        else:
+            self._update_cursor()
         self.say("位置已锁定。" if locked else "现在可以拖动我啦！")
         self._save_position()
         self.controls_changed.emit()
+
+    def _peek_width(self) -> int:
+        return max(72, self.pose_bounds[self.peek_pixmap.cacheKey()].width() + 24)
+
+    def available_perches(self) -> list[WindowSurface]:
+        width = self._peek_width()
+        return [
+            surface for surface in self.window_provider.windows() if surface.rect.width() >= width
+        ]
+
+    def can_return_to_desktop(self) -> bool:
+        return not self.desktop.locked and (self.perch is not None or self._rest_y is not None)
 
     def _perch_position(self, surface: WindowSurface) -> QPoint:
         screen = QApplication.screenAt(surface.rect.center()) or self._screen()
@@ -191,7 +230,7 @@ class PetPlacementMixin:
         self.move(self._perch_position(surface))
         self._sync_ground_span()
         self._interact("perch")
-        self._pose_transition = None
+        self._clear_pose_transition()
         self._save_position()
         self.controls_changed.emit()
 
@@ -221,14 +260,7 @@ class PetPlacementMixin:
     def _follow_perch(self) -> None:
         if self.perch is None or self._hidden or self.dragging:
             return
-        surface = next(
-            (
-                window
-                for window in self.window_provider.windows()
-                if window.identifier == self.perch.identifier and window.pid == self.perch.pid
-            ),
-            None,
-        )
+        surface = self._find_perch(self.perch.identifier, self.perch.pid)
         if surface is None:
             self._leave_perch()
             self._interact("idle")
@@ -237,39 +269,48 @@ class PetPlacementMixin:
         self.perch = surface
         self.move(self._perch_position(surface))
 
-    def add_control_actions(self, menu: QMenu) -> None:
-        add_action(
-            menu,
-            "隐藏宠物" if self.isVisible() else "显示宠物",
-            "hide" if self.isVisible() else "show",
-            self.toggle_visibility,
-        )
-        pause = add_action(menu, "暂停活动", "pause")
-        pause.setCheckable(True)
-        pause.setChecked(self.desktop.paused)
-        pause.triggered.connect(self.set_paused)
-        lock = add_action(menu, "锁定位置", "lock")
-        lock.setCheckable(True)
-        lock.setChecked(self.desktop.locked)
-        lock.triggered.connect(self.set_locked)
-        self.add_placement_actions(menu)
+    def _advance_drop(self, now: float) -> None:
+        if self.drop_from_y is None:
+            return
+        progress = min(1.0, (now - self.drop_started) / self.drop_duration)
+        eased = progress**2
+        floor = self._floor_y()
+        self.move(self.x(), round(self.drop_from_y + (floor - self.drop_from_y) * eased))
+        self._sync_ground_span()
+        if progress >= 1:
+            self.drop_from_y = None
+            if self.state == "tumble":
+                self._set_state("dizzy")
+                self._landing_impact(1.6)
+                self.say("晕乎乎…", 1.2)
+            else:
+                self._set_state("idle")
+                self._landing_impact()
 
-    def add_placement_actions(self, menu: QMenu) -> None:
-        windows = menu.addMenu("趴到程序窗口上")
-        windows.setIcon(icon("window"))
-        windows.setEnabled(not self.desktop.locked)
-        surfaces = [w for w in self.window_provider.windows() if w.rect.width() >= self.width()]
-        if not surfaces:
-            unavailable = windows.addAction(self.window_provider.error or "暂无可停靠的程序窗口")
-            unavailable.setEnabled(False)
-        for surface in surfaces:
-            add_action(
-                windows,
-                surface.label.replace("&", "&&"),
-                "window",
-                lambda s=surface: self.perch_on(s),
-            )
-        back = add_action(menu, "回到桌面", "home", self.return_to_desktop)
-        back.setEnabled(
-            not self.desktop.locked and (self.perch is not None or self._rest_y is not None)
+    def _finish_drag(self, release_point: QPoint | None = None) -> None:
+        self.dragging = False
+        self._update_cursor()
+        if self.desktop.locked:
+            return
+        anchors = [(release_point.x(), release_point.y())] if release_point is not None else []
+        anchors.append(
+            (self.x() + self.width() / 2, self.y() + self.normal_height - self.floor_padding)
         )
+        target = snap_target(self.window_provider.windows(), anchors, self._peek_width())
+        if target is not None:
+            self.perch_on(*target)
+            return
+        bounds = self._screen().availableGeometry()
+        position = QPoint(
+            max(bounds.left(), min(bounds.right() - self.width() + 1, self.x())),
+            max(bounds.top(), min(bounds.bottom() - self.normal_height + 1, self.y())),
+        )
+        self.drop_from_y = None
+        self._rest_y = position.y()
+        self.move(position)
+        self._sync_ground_span()
+        self._interact("idle")
+        self._squash = (time.monotonic(), 0.08, 0.28, "y")
+        self.say("就在这里陪你。", 1.4)
+        self.position_timer.stop()
+        self._save_position()

@@ -1,10 +1,71 @@
-"""Pose transition value objects and interpolation."""
+"""Deterministic motion curves and pose blending, independent of the Qt event loop."""
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
-from PySide6.QtGui import QPixmap
+from .constants import (
+    BOUNCE_LANDING,
+    BOUNCE_TAKEOFF,
+    MOOD_GESTURES,
+    SKIP_AIR_TIME,
+    SKIP_ARCS,
+    TIMED_TRANSITIONS,
+)
+
+if TYPE_CHECKING:
+    from PySide6.QtGui import QPixmap
+
+
+class PoseLayer(NamedTuple):
+    sprite: QPixmap
+    width_scale: float = 1.0
+    height_scale: float = 1.0
+    opacity: float = 1.0
+
+
+class TransitionSpec(NamedTuple):
+    style: Literal["bridge", "fade", "motion"] = "bridge"
+    duration: float = 0.20
+    via: Literal["sit", "side_sit"] | None = None
+
+
+def transition_spec(
+    source: str | None,
+    target: str | None,
+    *,
+    state: str,
+    snapshot: bool,
+    same_sprite: bool,
+    previous_motion: BodyMotion | None,
+    target_motion: BodyMotion,
+) -> TransitionSpec | None:
+    """Select a blend from pose families. A mirrored stride still needs a pivot."""
+    if same_sprite and not snapshot:
+        if previous_motion is None or previous_motion.is_close(target_motion):
+            return None
+        if state != "fetch" or previous_motion.x_scale * target_motion.x_scale >= 0:
+            return TransitionSpec("motion", 0.16)
+    if snapshot and source is None:
+        return TransitionSpec("fade", 0.12)
+    if source == target and source in {"sit", "stand", "air"}:
+        return TransitionSpec("fade", 0.09)
+    if state == "drag":
+        return TransitionSpec("bridge", 0.10)
+    if source == target == "run":
+        return TransitionSpec("bridge", 0.16, "sit")
+    families = {source, target}
+    if "sit" in families and families & {"stand", "walk", "run", "lie", "air"}:
+        return TransitionSpec("bridge", 0.32 if "lie" in families else 0.28, "side_sit")
+    return TransitionSpec()
+
+
+def loop_blend(elapsed: float, period: float) -> float:
+    """Hold the current frame for 55% of a loop step, then ease into the next."""
+    fraction = (max(0.0, elapsed) / period) % 1.0
+    return smoothstep((fraction - 0.55) / 0.45)
 
 
 @dataclass(frozen=True)
@@ -15,6 +76,68 @@ class PoseTransition:
     style: str
     motion: BodyMotion | None = None
     snapshot: bool = False
+    via: QPixmap | None = None
+
+    def progress(self, now: float) -> float:
+        return max(0.0, min(1.0, (now - self.started) / self.duration))
+
+    def motion_at(self, now: float, target: BodyMotion) -> BodyMotion:
+        progress = self.progress(now)
+        if self.motion is None or progress >= 1:
+            return target
+        return self.motion.toward(target, smoothstep(progress))
+
+    def height_at(self, now: float, previous: float, current: float) -> float:
+        """Raise speech early when standing, lower it late when lying down."""
+        progress = self.progress(now)
+        if current < previous:
+            amount = smoothstep((progress - 0.55) / 0.45)
+        else:
+            amount = smoothstep(progress / 0.35)
+        return previous + (current - previous) * amount
+
+    def layers(self, current: QPixmap, sleeping: QPixmap, progress: float) -> tuple[PoseLayer, ...]:
+        """Return sprite, width, height and opacity for each visible pose."""
+        previous = self.previous
+        if self.style == "fade":
+            blend = smoothstep(progress)
+            return (PoseLayer(previous, opacity=1.0 - blend), PoseLayer(current, opacity=blend))
+
+        # Change weight over planted paws. The three-quarter sit carries the
+        # head and hips between the narrow front view and the side view.
+        dip = math.sin(math.pi * progress) ** 2
+        width, height = 1 - 0.04 * dip, 1 - 0.065 * dip
+        phase = progress
+        if self.via is not None:
+            if progress < 0.5:
+                current = self.via
+                phase = 2 * progress
+            else:
+                previous = self.via
+                phase = 2 * progress - 1
+            blend = smoothstep((phase - 0.24) / 0.52)
+        else:
+            blend = smoothstep((phase - 0.31) / 0.38)
+        old_height = new_height = height
+        if previous is sleeping or current is sleeping:
+            # Reverse the same shoulder and leg movement when waking up.
+            if previous is sleeping:
+                phase = 1 - phase
+            fold = smoothstep((phase - 0.33) / 0.34)
+            upright_height = height * (1 - 0.22 * smoothstep(phase / 0.55))
+            prone_height = height * (1 + 0.20 * (1 - smoothstep((phase - 0.45) / 0.55)))
+            if current is sleeping:
+                old_height, new_height, blend = upright_height, prone_height, fold
+            else:
+                old_height, new_height, blend = prone_height, upright_height, 1 - fold
+        if blend <= 0:
+            return (PoseLayer(previous, width, old_height),)
+        if blend >= 1:
+            return (PoseLayer(current, width, new_height),)
+        return (
+            PoseLayer(previous, width, old_height, 1 - blend),
+            PoseLayer(current, width, new_height, blend),
+        )
 
 
 @dataclass(frozen=True)
@@ -24,18 +147,155 @@ class BodyMotion:
     x_scale: float = 1.0
     y_scale: float = 1.0
 
+    def is_close(self, other: BodyMotion) -> bool:
+        return (
+            abs(self.tilt - other.tilt) < 0.001
+            and abs(self.y_offset - other.y_offset) < 0.001
+            and abs(self.x_scale - other.x_scale) < 0.001
+            and abs(self.y_scale - other.y_scale) < 0.001
+        )
+
+    def scaled(self, width: float, height: float) -> BodyMotion:
+        if width == height == 1:
+            return self
+        return BodyMotion(self.tilt, self.y_offset, self.x_scale * width, self.y_scale * height)
+
     def toward(self, other: BodyMotion, amount: float) -> BodyMotion:
+        # Mirroring is a property of each sprite, never interpolate through zero.
+        width = abs(self.x_scale) + (abs(other.x_scale) - abs(self.x_scale)) * amount
         return BodyMotion(
-            *(
-                start + (end - start) * amount
-                for start, end in zip(
-                    (self.tilt, self.y_offset, self.x_scale, self.y_scale),
-                    (other.tilt, other.y_offset, other.x_scale, other.y_scale),
-                )
-            )
+            self.tilt + (other.tilt - self.tilt) * amount,
+            self.y_offset + (other.y_offset - self.y_offset) * amount,
+            math.copysign(width, self.x_scale if amount < 0.5 else other.x_scale),
+            self.y_scale + (other.y_scale - self.y_scale) * amount,
         )
 
 
 def smoothstep(value: float) -> float:
     value = max(0.0, min(1.0, value))
     return value * value * (3 - 2 * value)
+
+
+def _bounce_lift(elapsed: float) -> float:
+    if not BOUNCE_TAKEOFF <= elapsed < BOUNCE_LANDING:
+        return 0
+    return math.sin(math.pi * (elapsed - BOUNCE_TAKEOFF) / (BOUNCE_LANDING - BOUNCE_TAKEOFF))
+
+
+def _breathing_scale(now: float) -> float:
+    return 1 + 0.006 * math.sin(now * 2.7)
+
+
+def stride_motion(
+    phase: float, scale: int, direction: int, now: float, *, running: bool
+) -> BodyMotion:
+    """Keep lift and lean tied to the feet, even while slowing down or reversing."""
+    if running:
+        wave = math.sin(2 * math.pi * phase)
+        bound = max(0, wave)
+        return BodyMotion(
+            2.5 * wave * direction, -14 * scale / 100 * bound, -direction, 1 + 0.018 * bound
+        )
+    lift = -1.2 * scale / 100 * abs(math.sin(phase * math.pi))
+    return BodyMotion(0, lift, -direction, _breathing_scale(now))
+
+
+def gesture_motion(state: str, now: float, elapsed: float, scale: int) -> BodyMotion:
+    """Sample ongoing motion by clock time and one-shot gestures by time since entry."""
+    if state in MOOD_GESTURES:
+        return mood_motion(state, elapsed, scale / 100)
+    if state == "idle":
+        return BodyMotion(y_scale=_breathing_scale(now))
+    if state == "idle_glance":
+        return BodyMotion(1.5 * math.sin(elapsed * 2.8))
+    if state == "idle_scratch":
+        return BodyMotion(1.5 * math.sin(now * 11))
+    if state == "drop":
+        return BodyMotion(y_scale=1.06)
+    if state == "dizzy":
+        return BodyMotion(6 * math.sin(now * 13) * max(0, 1 - elapsed / 1.5))
+    if state == "play":
+        return BodyMotion(7 * math.sin(now * 11), -9 * abs(math.sin(now * 9)))
+    if state == "paw":
+        wave = math.sin(now * 9)
+        return BodyMotion(2.5 * wave, -2 * abs(wave))
+    if state == "handshake_offer":
+        return BodyMotion(2 * math.sin(now * 5))
+    if state == "handshake":
+        wave = math.sin(now * 13)
+        return BodyMotion(3 * wave, -2 * abs(wave))
+    if state == "happy":
+        return BodyMotion(2 * math.sin(now * 7), -4 * abs(math.sin(now * 8)))
+    if state == "bounce":
+        return BodyMotion(y_offset=-42 * scale / 100 * _bounce_lift(elapsed))
+    if state == "eat":
+        return BodyMotion(-4, 4 * abs(math.sin(now * 10)))
+    if state == "annoyed":
+        return BodyMotion(2 * math.sin(now * 2))
+    if state == "yawn":
+        return BodyMotion(-2, y_scale=1.01)
+    if state == "lie":
+        return BodyMotion(y_scale=1.03 - 0.03 * min(1, elapsed / TIMED_TRANSITIONS["lie"][0]))
+    if state in {"sleep", "perch"}:
+        return BodyMotion(y_scale=1 + 0.007 * math.sin(now * 2))
+    return BodyMotion()
+
+
+def deformation(name: str | None, elapsed: float) -> tuple[float, float]:
+    """State-specific stretch, independent of any overlapping landing impulse."""
+    if name == "bounce":
+        if elapsed < BOUNCE_TAKEOFF:
+            return 1.03, 0.94
+        stretch = 0.08 * _bounce_lift(elapsed)
+        return 1 - stretch * 0.5, 1 + stretch
+    elif name == "eat":
+        compress = 0.03 * max(0, math.sin(elapsed * 10))
+        return 1 - compress, 1 + compress * 0.5
+    return 1, 1
+
+
+def squash_scale(progress: float, strength: float, axis: str) -> tuple[float, float]:
+    progress = max(0.0, min(1.0, progress))
+    wave = strength * (1 - progress) ** 2 * math.cos(2 * math.pi * progress)
+    return (1 + wave, 1 - wave * 0.5) if axis == "x" else (1 + wave * 0.5, 1 - wave)
+
+
+def mood_motion(state: str, elapsed: float, ratio: float) -> BodyMotion:
+    """Ease into each gesture and settle back over the paws before returning to idle."""
+    phase = min(1, max(0, elapsed / TIMED_TRANSITIONS[state][0]))
+    weight = math.sin(math.pi * phase) ** 2
+    cycle = phase * 2 * math.pi
+    if state == "sigh":
+        return BodyMotion(-5 * weight, x_scale=1 + 0.035 * weight, y_scale=1 - 0.09 * weight)
+    if state == "nuzzle":
+        return BodyMotion(7 * weight * math.sin(cycle * 2), y_scale=1 - 0.05 * weight)
+    if state == "listen":
+        return BodyMotion(8 * math.sin(cycle), y_scale=1 + 0.025 * weight)
+    if state == "wiggle":
+        sway = weight * math.sin(cycle * 4)
+        return BodyMotion(4.5 * sway, -5 * abs(sway) * ratio)
+    if state == "skip":
+        for start, height in SKIP_ARCS:
+            jump = (elapsed - start) / SKIP_AIR_TIME
+            if 0 < jump < 1:
+                return BodyMotion(
+                    3 * math.sin(jump * 2 * math.pi), -height * 4 * jump * (1 - jump) * ratio
+                )
+            if 1 <= jump < 1.3:
+                return BodyMotion(y_scale=1 - 0.07 * math.sin((jump - 1) * math.pi / 0.3))
+    if state == "sniff":
+        dip = weight * (0.65 + 0.35 * math.cos(cycle * 4))
+        return BodyMotion(-7 * dip, y_scale=1 - 0.1 * dip)
+    if state == "satisfied":
+        return BodyMotion(
+            3 * math.sin(cycle), x_scale=1 + 0.055 * weight, y_scale=1 - 0.035 * weight
+        )
+    return BodyMotion()
+
+
+def skip_headroom(elapsed: float) -> float:
+    """Keep the bubble steady above both jumps, then lower it after landing."""
+    start, height = SKIP_ARCS[0]
+    end = SKIP_ARCS[-1][0] + SKIP_AIR_TIME
+    settle = TIMED_TRANSITIONS["skip"][0] - end
+    return height * smoothstep(elapsed / start) * (1 - smoothstep((elapsed - end) / settle))

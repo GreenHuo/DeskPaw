@@ -6,10 +6,11 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt  # noqa: E402
-from PySide6.QtGui import QMouseEvent  # noqa: E402
+from PySide6.QtGui import QMouseEvent, QPixmap, QRegion  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from deskpaw.config import Settings  # noqa: E402
+from deskpaw.pet.constants import POSES  # noqa: E402
 from deskpaw.pet.window import PetWindow  # noqa: E402
 from deskpaw.services.ai import ChatResponse  # noqa: E402
 from deskpaw.ui.settings import SettingsDialog  # noqa: E402
@@ -26,9 +27,23 @@ class PetUiTests(unittest.TestCase):
         self.app.processEvents()
 
     def tearDown(self):
-        self.pet.tick_timer.stop()
-        self.pet._cancel_game()
+        self.pet.shutdown()
         self.pet.close()
+
+    def test_pose_frames_have_bounds_and_fall_back_when_optional_art_is_missing(self):
+        sprites = self.pet.sprites
+        for state, pose in POSES.items():
+            with self.subTest(state=state):
+                frames = [(0, pose.sprite)]
+                if pose.loop is not None:
+                    frames.append((pose.loop.period, pose.loop.alternate))
+                for elapsed, name in frames:
+                    frame = sprites.pose(state, elapsed)
+                    self.assertIs(frame, sprites.frames[name])
+                    self.assertFalse(sprites.bounds[frame.cacheKey()].isEmpty())
+                    self.assertIn(frame.cacheKey(), sprites.families)
+        sprites.frames[POSES["sigh"].sprite] = QPixmap()
+        self.assertIs(sprites.pose("sigh", 0), sprites.frames["pet"])
 
     def test_click_and_idle_sequence(self):
         stamp = time.monotonic()
@@ -62,6 +77,99 @@ class PetUiTests(unittest.TestCase):
         self.assertEqual(self.pet.state, "sleep")
         self.assertEqual(self.pet.emotion.kind, "snot")
 
+    def test_mood_check_plays_each_gesture_without_granting_rewards(self):
+        self.pet.bond.satiety = 10
+        for score, state, mark in (
+            (10, "sigh", "tear"),
+            (25, "nuzzle", "heart"),
+            (50, "listen", "question"),
+            (75, "wiggle", "note"),
+            (95, "skip", "sparkle"),
+        ):
+            with self.subTest(state=state):
+                self.pet.bond.mood = score
+                self.pet.show_mood()
+                self.assertEqual((self.pet.state, self.pet.emotion.kind), (state, mark))
+                self.assertEqual((self.pet.bond.mood, self.pet.bond.satiety), (score, 10))
+                self.assertTrue(self.pet.bubble)
+                self.assertFalse(self.pet._pose_snapshot(self.pet.state_since + 0.61).isNull())
+                self.pet.state_since -= 2.2
+                self.pet._tick()
+                self.assertEqual(self.pet.state, "idle")
+
+    def test_chat_emotions_and_petting_use_mood_gestures(self):
+        for emotion, pose in (("curious", "listen"), ("happy", "wiggle"), ("excited", "skip")):
+            self.pet._chat_answered(ChatResponse("我在呢。", emotion=emotion))
+            self.assertEqual(self.pet.state, pose)
+        self.assertEqual(self.pet.bond.mood, 50)
+        self.pet.bond.mood = 85
+        self.pet.reaction_index = 1
+        self.pet.pet_once()
+        self.assertEqual((self.pet.state, self.pet.bond.mood), ("skip", 91))
+
+    def test_two_hops_clear_the_bubble_and_land_before_returning_to_idle(self):
+        self.pet._apply_settings(Settings(roam=False, scale=100))
+        self.pet.bond.mood = 99
+        self.pet.show_mood()
+        start = self.pet.state_since
+        for offset, height in [(0.53, 32), (0.8, 0), (1.09, 22), (1.5, 0)]:
+            with patch("time.monotonic", return_value=start + offset):
+                motion = self.pet._body_motion(start + offset)
+                self.assertAlmostEqual(motion.y_offset, -height)
+                frame = self.pet._pose_snapshot(start + offset)
+                ears = QRegion(frame.mask()).boundingRect().top()
+                self.assertLess(self.pet._bubble_rect().bottom() + 10, ears)
+        self.pet.set_effects_enabled(False)
+        self.pet.show_mood()
+        self.assertEqual(self.pet.state, "skip")
+        self.assertIsNone(self.pet.emotion)
+
+    def test_hunger_hint_respects_chatter_setting_sleep_deadline_and_cooldown(self):
+        now = time.monotonic()
+        self.pet.bond.satiety = 25
+        self.pet.bond.mood = 15
+        self.pet.hovered = False
+        self.pet.last_interaction = now - 6
+        self.pet.next_ambient = self.pet.next_idle_action = now + 60
+        self.pet.settings.ambient_chatter = False
+        self.pet._advance_idle(now, 0)
+        self.assertEqual(self.pet.state, "idle")
+        self.pet.settings.ambient_chatter = True
+        self.pet._advance_idle(now, 0)
+        self.assertEqual((self.pet.state, self.pet.emotion.kind), ("sniff", "bowl"))
+        self.assertEqual(self.pet.next_hunger_hint, now + 900)
+        with patch("deskpaw.pet.window.random.random", return_value=0):
+            self.pet._ambient_event(now + 40)
+        self.assertEqual(self.pet.state, "sigh")
+        self.assertEqual(self.pet.last_interaction, now - 6)
+        self.pet._set_state("idle")
+        self.pet._advance_idle(now + 10, 0)
+        self.assertEqual(self.pet.state, "yawn")
+
+    def test_feed_continues_into_contented_pose_and_full_refusal_keeps_game(self):
+        self.pet.hide_pet()
+        self.pet.feed()
+        self.assertTrue(self.pet.isVisible() and self.pet.tick_timer.isActive())
+        self.assertEqual((self.pet.state, self.pet.bond.satiety), ("eat", 95))
+        for state in ("satisfied", "idle"):
+            self.pet.state_since -= 1.8
+            self.pet._tick()
+            self.assertEqual(self.pet.state, state)
+        self.pet.start_fetch_game()
+        self.pet.feed()
+        self.assertEqual((self.pet.state, self.pet.game_mode), ("fetch", "flying"))
+        self.assertTrue(self.pet.ball.isVisible())
+        self.assertEqual(self.pet.bond.satiety, 92)
+        self.pet.stop_game()
+        self.pet._chat_answered(ChatResponse("好呀！", "eat"))
+        self.assertEqual(self.pet.state, "satisfied")
+        self.assertIn("吃饱", self.pet.bubble)
+        self.assertEqual((self.pet.bond.mood, self.pet.bond.intimacy), (76, 7))
+        self.pet.bond.satiety = 5
+        self.pet._chat_answered(ChatResponse("好呀！" * 100, "eat"))
+        self.assertEqual((self.pet.state, self.pet.bond.satiety), ("eat", 35))
+        self.assertLess(len(self.pet.bubble), 36)
+
     def test_seated_idle_actions_return_to_sitting(self):
         self.assertFalse(self.pet.sit_pixmap.isNull())
         self.assertEqual(self.pet._active_pixmap().cacheKey(), self.pet.sit_pixmap.cacheKey())
@@ -84,16 +192,23 @@ class PetUiTests(unittest.TestCase):
         transition = self.pet._pose_transition
         self.assertEqual(transition.previous.cacheKey(), self.pet.sit_pixmap.cacheKey())
         self.assertEqual(transition.style, "bridge")
-        early = self.pet._pose_layers(self.pet.happy_pixmap, transition.started + 0.04)
-        late = self.pet._pose_layers(self.pet.happy_pixmap, transition.started + 0.15)
+
+        def at(progress):
+            return transition.started + transition.duration * progress
+
+        early = self.pet._pose_layers(self.pet.happy_pixmap, at(0.05))
+        late = self.pet._pose_layers(self.pet.happy_pixmap, at(0.95))
         self.assertEqual(len(early), 1)
         self.assertEqual(len(late), 1)
         self.assertEqual(early[0][0].cacheKey(), self.pet.sit_pixmap.cacheKey())
         self.assertEqual(late[0][0].cacheKey(), self.pet.happy_pixmap.cacheKey())
         self.assertLess(late[0][1], 1.0)
-        middle = self.pet._pose_layers(self.pet.happy_pixmap, transition.started + 0.10)
-        self.assertEqual(len(middle), 2)
-        self.assertAlmostEqual(sum(layer[3] for layer in middle), 1.0)
+        middle = self.pet._pose_layers(self.pet.happy_pixmap, at(0.5))
+        self.assertIs(middle[0][0], self.pet.side_sit_pixmap)
+        for progress in (0.25, 0.75):
+            layers = self.pet._pose_layers(self.pet.happy_pixmap, at(progress))
+            self.assertEqual(len(layers), 2)
+            self.assertAlmostEqual(sum(layer[3] for layer in layers), 1.0)
         for layer, width_scale, height_scale, _ in (early[0], late[0]):
             _, center_y = self.pet._pose_center(layer, width_scale, height_scale)
             bounds = self.pet.pose_bounds[layer.cacheKey()]
@@ -102,9 +217,59 @@ class PetUiTests(unittest.TestCase):
         with patch("deskpaw.pet.window.time.monotonic", return_value=transition.started + 0.06):
             self.pet.repaint()
         self.assertIsNotNone(self.pet._pose_transition)
-        with patch("deskpaw.pet.window.time.monotonic", return_value=transition.started + 0.21):
+        with patch("deskpaw.pet.window.time.monotonic", return_value=at(1.01)):
             self.pet.repaint()
         self.assertIsNone(self.pet._pose_transition)
+
+    def test_rightward_walk_keeps_body_width_and_sits_from_last_stride(self):
+        self.pet.settings.roam = True
+        self.pet.next_roam = 0
+        now = time.monotonic()
+        with patch("deskpaw.pet.window.random.choice", return_value=1):
+            self.pet._advance_roaming(now, 0)
+        transition = self.pet._pose_transition
+        for step in range(21):
+            stamp = now + transition.duration * step / 20
+            self.assertGreater(abs(self.pet._body_motion(stamp).x_scale), 0.9)
+        self.pet.walk_distance = 9
+        last_stride = self.pet._walk_pixmap()
+        self.pet._advance_roaming(self.pet.roam_until + 0.02, 0.02)
+        self.assertIs(self.pet._pose_transition.previous, last_stride)
+        self.assertIs(self.pet._pose_transition.via, self.pet.side_sit_pixmap)
+        self.assertIs(self.pet._active_pixmap(), self.pet.sit_pixmap)
+
+    def test_running_turn_preserves_both_directions_of_same_gait_frame(self):
+        self.pet.game_bounds = self.pet._screen().availableGeometry()
+        self.pet.direction = 1
+        self.pet._set_state("fetch")
+        self.pet._clear_pose_transition()
+        before = self.pet._pose_snapshot(time.monotonic()).toImage()
+        self.pet._run_to(self.pet.x() - 50, 0)
+        turn = self.pet._pose_transition
+        self.assertIs(turn.via, self.pet.sit_pixmap)
+        self.assertEqual(self.pet._pose_snapshot(turn.started).toImage(), before)
+        ending = self.pet._pose_snapshot(turn.started + turn.duration * 0.99).toImage()
+        after = self.pet._pose_snapshot(turn.started + turn.duration + 0.01).toImage()
+        self.assertNotEqual(before, after)
+        self.assertGreater(
+            ending.pixelColor(self.pet.width() // 2, self.pet.normal_height - 40).alpha(), 220
+        )
+        self.assertEqual(self.pet.direction, -1)
+
+    def test_fade_keeps_opaque_fur_and_interrupts_a_blended_drag(self):
+        self.pet._set_state("idle_blink")
+        transition = self.pet._pose_transition
+        image = self.pet._pose_snapshot(transition.started + transition.duration / 2).toImage()
+        center_y = (
+            self.pet.normal_height - self.pet.floor_padding - self.pet.pet_pixmap.height() // 2
+        )
+        self.assertGreater(image.pixelColor(self.pet.width() // 2, center_y).alpha(), 248)
+        self.pet._set_state("drag")
+        stamp = self.pet.state_since + 0.18 * 1.75
+        with patch("deskpaw.pet.window.time.monotonic", return_value=stamp):
+            expected = self.pet._pose_snapshot(stamp).toImage()
+            self.pet._set_state("idle")
+            self.assertEqual(self.pet._pose_snapshot(stamp).toImage(), expected)
 
     def test_interrupt_uses_the_visible_pose_as_its_start(self):
         self.pet._set_state("happy")
@@ -288,6 +453,7 @@ class PetUiTests(unittest.TestCase):
         self.pet._resolve_click(stamp)
         self.assertEqual(self.pet.state, "handshake")
         self.assertIn("握手成功", self.pet.bubble)
+        self.assertEqual((self.pet.bond.mood, self.pet.bond.intimacy), (58, 3))
 
     def test_roam_stride_tracks_distance_and_returns_to_sitting(self):
         self.pet.tick_timer.stop()
@@ -425,6 +591,7 @@ class PetUiTests(unittest.TestCase):
             for i in range(50):
                 self.pet._update_game(now + 3 + i * 0.04, 0.04)
         self.assertEqual(self.pet.light_catches, 2)
+        self.assertEqual(self.pet.bond.satiety, 63)
         self.pet._update_game(self.pet.game_until + 1, 0.04)
         self.assertEqual(self.pet.game_mode, "off")
         self.assertFalse(self.pet.light.isVisible())
@@ -450,11 +617,23 @@ class PetUiTests(unittest.TestCase):
         self.assertEqual(self.pet.game_mode, "snack_done")
         self.assertEqual(self.pet.state, "eat")
         self.assertGreater(self.pet.bond.mood, mood)
+        self.assertEqual(self.pet.bond.satiety, 75)
         self.pet.start_light_game()
         self.assertFalse(self.pet.snacks.isVisible())
         self.pet.sleep()
         self.assertEqual(self.pet.game_mode, "off")
         self.assertFalse(self.pet.light.isVisible())
+
+    def test_full_pet_can_find_a_snack_without_eating_or_getting_extra_rewards(self):
+        self.pet.bond.satiety = 92
+        self.pet.start_snack_game()
+        self.pet.snacks.cups[self.pet.snack_answer].click()
+        with patch.object(self.pet, "_run_to", return_value=True):
+            self.pet._update_game(time.monotonic(), 0.04)
+        self.assertEqual((self.pet.game_mode, self.pet.state), ("snack_done", "satisfied"))
+        self.assertEqual(
+            (self.pet.bond.mood, self.pet.bond.intimacy, self.pet.bond.satiety), (50, 0, 92)
+        )
 
     def test_light_follows_vertical_pointer_motion_across_desktop(self):
         self.pet.tick_timer.stop()

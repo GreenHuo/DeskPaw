@@ -57,6 +57,8 @@ class EffectsTests(unittest.TestCase):
 
     def test_all_vector_shapes_cache_at_display_scale(self):
         for kind in (
+            "tear",
+            "bowl",
             "heart",
             "note",
             "anger",

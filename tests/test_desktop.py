@@ -115,6 +115,18 @@ class DesktopUiTests(unittest.TestCase):
         controls.panel.close()
         self.assertTrue(self.pet.isVisible())
 
+    def test_starting_game_reveals_hidden_pet_and_cancels_pending_click(self):
+        self.pet.hide_pet()
+        self.pet.start_fetch_game()
+        self.assertTrue(self.pet.isVisible())
+        self.assertTrue(self.pet.tick_timer.isActive())
+        self.assertEqual(self.pet.game_mode, "flying")
+        self.pet.click_count = 1
+        self.pet.click_timer.start(1000)
+        self.pet.start_light_game()
+        self.assertFalse(self.pet.click_timer.isActive())
+        self.assertEqual(self.pet.click_count, 0)
+
     def test_pause_and_lock_block_autonomy_and_drag(self):
         self.pet.set_paused(True)
         original = self.pet.pos()
@@ -139,6 +151,7 @@ class DesktopUiTests(unittest.TestCase):
         self.pet.mouseMoveEvent(event)
         self.assertEqual(self.pet.pos(), original)
         self.assertFalse(self.pet.dragging)
+        self.assertIsNone(self.pet.press_global)
         self.pet.start_fetch_game()
         self.assertEqual(self.pet.game_mode, "off")
         self.pet.set_locked(False)
@@ -146,7 +159,9 @@ class DesktopUiTests(unittest.TestCase):
         self.assertEqual(self.pet.game_mode, "flying")
 
     def test_perch_tracks_move_resize_and_window_disappearing(self):
+        walk_gait = self.pet.walk_gait
         self.pet.perch_on(self.surface, 0.3)
+        self.assertIs(self.pet.walk_gait, walk_gait)
         original = self.pet.pos()
         self.assertEqual(self.pet.state, "perch")
         self.assertEqual(self.pet._active_pixmap().cacheKey(), self.pet.peek_pixmap.cacheKey())
@@ -160,6 +175,7 @@ class DesktopUiTests(unittest.TestCase):
         self.pet._follow_perch()
         self.assertEqual(self.pet.pos() - original, QPoint(20, 40))
         self.pet._apply_settings(Settings(scale=120))
+        self.assertIsNot(self.pet.walk_gait, walk_gait)
         self.assertEqual(
             self.pet.y() + self.pet.normal_height - self.pet.floor_padding - self.pet.perch_overlap,
             moved.rect.top(),
@@ -170,6 +186,19 @@ class DesktopUiTests(unittest.TestCase):
         self.assertIsNone(self.pet.perch)
         self.assertEqual(self.pet.y(), self.pet._floor_y())
         self.assertEqual(self.pet.state, "idle")
+
+    def test_checking_mood_and_declining_food_preserve_perch(self):
+        self.pet.perch_on(self.surface, 0.3)
+        position = self.pet.pos()
+        self.pet.bond.mood = 80
+        self.pet.show_mood()
+        self.assertEqual(self.pet.emotion.kind, "note")
+        self.pet.bond.satiety = 95
+        self.pet.feed()
+        self.assertEqual(self.pet.emotion.kind, "heart")
+        self.assertEqual(self.pet.pos(), position)
+        self.assertEqual(self.pet.state, "perch")
+        self.assertIs(self.pet.perch, self.surface)
 
     def test_drag_snaps_to_window_and_game_returns_to_desktop(self):
         self.pet.move(
@@ -327,7 +356,10 @@ class DesktopUiTests(unittest.TestCase):
         self.pet.add_control_actions(menu)
         menu.actions()[1].trigger()
         self.assertTrue(self.pet.desktop.paused)
-        menu.actions()[3].menu().actions()[0].trigger()
+        windows = menu.actions()[3].menu()
+        self.assertEqual(windows.actions(), [])
+        windows.aboutToShow.emit()
+        windows.actions()[0].trigger()
         self.assertEqual(self.pet.state, "perch")
         self.assertGreaterEqual(self.pet.y(), self.app.primaryScreen().availableGeometry().top())
         self.pet.repaint()

@@ -10,12 +10,14 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
+from deskpaw.core.bond import INITIAL_SATIETY
 from deskpaw.knowledge.models import KnowledgeContext
 
-from .prompts import conversation_messages, system_prompt
+from .prompts import conversation_messages, last_user_message, system_prompt
 
 ACTIONS = {"sleep", "handshake", "happy", "play", "eat", "none"}
 EMOTIONS = {"happy", "curious", "sleepy", "excited", "neutral"}
+MEAL_COMMANDS = {"喂食", "喂你吃饭", "吃饭吧", "来吃饭", "来吃饭吧", "开饭啦", "开饭了"}
 
 
 @dataclass(frozen=True)
@@ -35,6 +37,8 @@ def requested_action(message: str) -> str:
         return "sleep"
     if command in {"握个爪", "握握爪", "握手", "握手吧", "伸个爪"}:
         return "handshake"
+    if command in MEAL_COMMANDS and not message.rstrip().endswith(("?", "？")):
+        return "eat"
     return "none"
 
 
@@ -55,6 +59,11 @@ def parse_response(content: str, user_message: str = "") -> ChatResponse:
     explicit = requested_action(user_message)
     if explicit != "none":
         action = explicit
+    elif action == "eat" and (
+        user_message.rstrip().endswith(("?", "？"))
+        or re.search(r"(?:不要|不想|别|不准).{0,5}(?:喂|吃)", user_message)
+    ):
+        action = "none"
     elif re.search(r"(?:不要|不想|别|不准).{0,5}(?:睡|握|爪)", user_message):
         action = "none"
     if action == "sleep":
@@ -85,20 +94,18 @@ def chat_response(
     intimacy: int = 0,
     persona: dict[str, str] | None = None,
     *,
+    satiety: int = INITIAL_SATIETY,
     knowledge_context: KnowledgeContext | None = None,
 ) -> ChatResponse:
     messages = conversation_messages(
-        system_prompt(mood, intimacy, persona), history, knowledge_context
+        system_prompt(mood, intimacy, persona, satiety=satiety), history, knowledge_context
     )
     result = completion_message(base_url, model, api_key, messages)
     try:
         content = result["content"]
         if not isinstance(content, str) or not content.strip():
             raise ValueError
-        user_message = next(
-            (item["content"] for item in reversed(history) if item["role"] == "user"), ""
-        )
-        return parse_response(content, user_message)
+        return parse_response(content, last_user_message(history))
     except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise RuntimeError("服务返回了无法识别的回复") from exc
 

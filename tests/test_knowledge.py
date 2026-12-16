@@ -170,7 +170,9 @@ class KnowledgeTests(unittest.TestCase):
 
         self.retriever.retrieve.side_effect = retrieve
         worker = ChatWorker(Settings(), "", self.history, knowledge=self.service)
-        with patch("deskpaw.ui.worker.chat_response", return_value=ChatResponse("完成")) as chat:
+        with patch(
+            "deskpaw.services.conversation.chat_response", return_value=ChatResponse("完成")
+        ) as chat:
             worker.start()
             self.assertTrue(worker.wait(3000))
             self.assertNotEqual(thread_ids, [threading.get_ident()])

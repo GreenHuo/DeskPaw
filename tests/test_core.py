@@ -33,16 +33,90 @@ class CoreTests(unittest.TestCase):
             path = Path(folder) / "bond.json"
             bond = Bond.load(path)
             quiet_delay = Bond(mood=10).ambient_delay(random)
+            accepted = []
             for _ in range(4):
-                bond.reward("feed")
+                accepted.append(bond.reward("feed"))
                 bond.reward("pet")
                 bond.reward("ball")
             saved = Bond.load(path)
-            self.assertEqual((saved.mood, saved.intimacy), (100, 36))
+            self.assertEqual(accepted, [True, False, True, False])
+            self.assertEqual((saved.mood, saved.intimacy, saved.satiety), (100, 30, 94))
             self.assertEqual(saved.level, "cheerful")
             self.assertGreater(quiet_delay, saved.ambient_delay(random))
             path.write_text('{"mood": 999, "intimacy": "bad"}')
             self.assertEqual((Bond.load(path).mood, Bond.load(path).intimacy), (100, 0))
+
+    def test_care_migrates_old_saves_and_keeps_partial_intervals_across_meals(self):
+        with tempfile.TemporaryDirectory() as folder, patch("deskpaw.core.bond.time.time") as clock:
+            path = Path(folder) / "bond.json"
+            path.write_text('{"mood": 78, "intimacy": 32}')
+            clock.return_value = 1000
+            bond = Bond.load(path)
+            self.assertEqual((bond.mood, bond.intimacy, bond.satiety), (78, 32, 65))
+            clock.return_value = 1599
+            self.assertFalse(bond.advance())
+            bond.reward("snack")
+            clock.return_value = 1600
+            restored = Bond.load(path)
+            self.assertEqual((restored.mood, restored.intimacy, restored.satiety), (87, 35, 74))
+            self.assertFalse(restored.advance())
+            clock.return_value += 7 * 86400 + 100
+            restored = Bond.load(path)
+            self.assertEqual((restored.mood, restored.intimacy, restored.satiety), (50, 35, 27))
+            self.assertEqual(restored.updated_at, clock.return_value - 100)
+            restored.save()
+            self.assertEqual(restored, Bond.load(path))
+
+    def test_care_handles_invalid_data_and_clock_rollback(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch("deskpaw.core.bond.time.time", return_value=5000),
+        ):
+            path = Path(folder) / "bond.json"
+            for stamp in [True, -100, 6000, "1000", None]:
+                path.write_text(json.dumps({"updated_at": stamp, "satiety": "bad"}))
+                bond = Bond.load(path)
+                self.assertEqual((bond.satiety, bond.updated_at), (65, 5000))
+            self.assertTrue(bond.advance(3000))
+            self.assertEqual((bond.satiety, bond.updated_at), (65, 3000))
+            self.assertTrue(bond.advance(3600))
+            self.assertEqual(bond.satiety, 64)
+
+    def test_hunger_affects_mood_without_costing_intimacy_and_recovers_after_food(self):
+        bond = Bond(mood=48, intimacy=42, satiety=27, updated_at=1000)
+        bond.advance(1600)
+        self.assertEqual((bond.satiety, bond.mood, bond.appetite), (26, 49, "有点饿"))
+        bond.advance(2200)
+        self.assertEqual((bond.satiety, bond.mood, bond.appetite), (25, 48, "饿了"))
+        bond.advance(2200 + 8 * 3600)
+        self.assertEqual((bond.satiety, bond.mood, bond.intimacy), (0, 15, 42))
+        with patch("deskpaw.core.bond.time.time", return_value=bond.updated_at):
+            bond.reward("frisbee")
+            self.assertEqual(bond.satiety, 0)
+            self.assertTrue(bond.reward("feed"))
+        self.assertEqual((bond.satiety, bond.mood), (30, 41))
+        bond.advance(bond.updated_at + 600)
+        self.assertEqual(bond.mood, 42)
+
+    def test_mood_thresholds_full_refusal_and_lower_bound(self):
+        for low, high, name in (
+            (0, 19, "沮丧"),
+            (20, 34, "低落"),
+            (35, 69, "平静"),
+            (70, 89, "开心"),
+            (90, 100, "雀跃"),
+        ):
+            for score in (low, high):
+                self.assertEqual(Bond(mood=score).mood_name, name)
+        bond = Bond(mood=3, satiety=90)
+        self.assertFalse(bond.reward("snack"))
+        self.assertFalse(bond.reward("feed"))
+        self.assertEqual((bond.mood, bond.intimacy, bond.satiety), (3, 0, 90))
+        bond.reward("poke")
+        self.assertEqual(bond.mood, 0)
+        bond.reward("light")
+        self.assertTrue(bond.reward("feed"))
+        self.assertEqual((bond.satiety, bond.appetite), (100, "吃饱了"))
 
     def test_structured_chat_action_and_plain_text_fallback(self):
         response = parse_response(

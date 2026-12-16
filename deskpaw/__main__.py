@@ -13,6 +13,33 @@ def main(*, knowledge: KnowledgeService | None = None) -> int:
 
         return excel_server_main()
 
+    if "--live2d" in sys.argv:
+        from deskpaw.pet.live2d import main as live2d_main
+
+        return live2d_main()
+
+    from deskpaw.config.paths import settings_path
+    from deskpaw.platform.instance import acquire_instance_lock
+
+    # Reject repeat clicks before Qt creates a Dock icon or a blocking dialog.
+    try:
+        instance_lock = acquire_instance_lock(settings_path().with_name("desktop.lock"))
+    except OSError as exc:
+        from PySide6.QtWidgets import QApplication, QMessageBox
+
+        app = QApplication(sys.argv)
+        app.setApplicationName("DeskPaw")
+        QMessageBox.critical(None, "DeskPaw 启动失败", str(exc))
+        return 1
+    if instance_lock is None:
+        return 0
+    try:
+        return _run_desktop(knowledge)
+    finally:
+        instance_lock.unlock()
+
+
+def _run_desktop(knowledge: KnowledgeService | None) -> int:
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
 

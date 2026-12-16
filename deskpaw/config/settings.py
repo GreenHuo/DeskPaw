@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
@@ -9,6 +10,8 @@ from urllib.parse import urlparse
 from deskpaw.core.storage import read_json_object, write_json_object
 
 from .paths import settings_path
+
+MCP_SERVER_LIMIT = 12
 
 
 @dataclass
@@ -63,11 +66,27 @@ class MCPHTTPServerConfig:
             raise ValueError("HTTP MCP 服务启用状态无效")
 
 
+MCPConfig = MCPServerConfig | MCPHTTPServerConfig
+
+
+def mcp_server_conflicts(candidate: MCPConfig, others: Iterable[MCPConfig]) -> bool:
+    """Service names span transports, while endpoint uniqueness applies to HTTP only."""
+    return any(
+        other.name == candidate.name
+        or (
+            isinstance(candidate, MCPHTTPServerConfig)
+            and isinstance(other, MCPHTTPServerConfig)
+            and other.url == candidate.url
+        )
+        for other in others
+    )
+
+
 def _mcp_http_servers(value: object) -> list[MCPHTTPServerConfig]:
     if not isinstance(value, list):
         return []
     servers = []
-    for item in value[:12]:
+    for item in value[:MCP_SERVER_LIMIT]:
         if not isinstance(item, dict):
             continue
         server = MCPHTTPServerConfig(
@@ -77,9 +96,7 @@ def _mcp_http_servers(value: object) -> list[MCPHTTPServerConfig]:
             server.validate()
         except (TypeError, ValueError):
             continue
-        if server.name not in {entry.name for entry in servers} and server.url not in {
-            entry.url for entry in servers
-        }:
+        if not mcp_server_conflicts(server, servers):
             servers.append(server)
     return servers
 
@@ -88,7 +105,7 @@ def _mcp_servers(value: object) -> list[MCPServerConfig]:
     if not isinstance(value, list):
         return []
     servers = []
-    for item in value[:12]:
+    for item in value[:MCP_SERVER_LIMIT]:
         if not isinstance(item, dict):
             continue
         server = MCPServerConfig(
@@ -101,7 +118,7 @@ def _mcp_servers(value: object) -> list[MCPServerConfig]:
             server.validate()
         except (TypeError, ValueError):
             continue
-        if server.name not in {entry.name for entry in servers}:
+        if not mcp_server_conflicts(server, servers):
             servers.append(server)
     return servers
 
@@ -156,24 +173,23 @@ class Settings:
             for name in ("pet_name", "owner_name", "personality", "background", "custom_prompt")
         }
 
-    def save(self, path: Path | None = None) -> None:
-        if len(self.mcp_servers) > 12:
-            raise ValueError("最多可配置 12 个 MCP 服务")
-        if len(self.mcp_http_servers) > 12:
-            raise ValueError("最多可配置 12 个 HTTP MCP 服务")
-        names = set()
-        for server in self.mcp_servers:
+    def validate_mcp_servers(self) -> None:
+        """Check both lists before writing settings or credentials."""
+        if len(self.mcp_servers) > MCP_SERVER_LIMIT:
+            raise ValueError(f"最多可配置 {MCP_SERVER_LIMIT} 个 MCP 服务")
+        if len(self.mcp_http_servers) > MCP_SERVER_LIMIT:
+            raise ValueError(f"最多可配置 {MCP_SERVER_LIMIT} 个 HTTP MCP 服务")
+        checked: list[MCPConfig] = []
+        for server in (*self.mcp_servers, *self.mcp_http_servers):
             server.validate()
-            if server.name in names:
+            if mcp_server_conflicts(server, checked):
+                if isinstance(server, MCPHTTPServerConfig):
+                    raise ValueError(f"HTTP MCP 服务名称或地址重复：{server.name}")
                 raise ValueError(f"MCP 服务名称重复：{server.name}")
-            names.add(server.name)
-        urls = set()
-        for server in self.mcp_http_servers:
-            server.validate()
-            if server.name in names or server.url in urls:
-                raise ValueError(f"HTTP MCP 服务名称或地址重复：{server.name}")
-            names.add(server.name)
-            urls.add(server.url)
+            checked.append(server)
+
+    def save(self, path: Path | None = None) -> None:
+        self.validate_mcp_servers()
         path = path or settings_path()
         write_json_object(path, asdict(self))
 

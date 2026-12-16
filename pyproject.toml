@@ -27,7 +27,7 @@ include = ["deskpaw*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-deskpaw = ["assets/*.png", "assets/*.svg", "assets/*.ico"]
+deskpaw = ["assets/*.png", "assets/*.svg", "assets/*.ico", "assets/live2d/*"]
 
 [tool.ruff]
 target-version = "py311"

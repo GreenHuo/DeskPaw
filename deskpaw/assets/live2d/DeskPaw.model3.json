@@ -1,0 +1,8 @@
+{
+  "Version": 3,
+  "FileReferences": {
+    "Moc": "DeskPaw.moc3",
+    "Textures": ["corgi-atlas.png"],
+    "Motions": {"TapBody": [{"File": "Rise.motion3.json"}]}
+  }
+}

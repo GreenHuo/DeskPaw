@@ -10,6 +10,8 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
 
 COLORS = {
+    "tear": "#62a6d7",
+    "bowl": "#d87939",
     "heart": "#ed718b",
     "note": "#8b82ca",
     "anger": "#ed6b55",
@@ -31,6 +33,20 @@ def symbol_path(kind: str) -> QPainterPath:
         path.moveTo(0, 0.9)
         path.cubicTo(-1.7, -0.05, -0.85, -1.25, 0, -0.48)
         path.cubicTo(0.85, -1.25, 1.7, -0.05, 0, 0.9)
+    elif kind == "tear":
+        path.moveTo(0, -0.94)
+        path.cubicTo(-0.18, -0.45, -0.65, 0.04, -0.65, 0.33)
+        path.cubicTo(-0.65, 1.1, 0.65, 1.1, 0.65, 0.33)
+        path.cubicTo(0.65, 0.04, 0.18, -0.45, 0, -0.94)
+    elif kind == "bowl":
+        path.addRoundedRect(QRectF(-1, -0.16, 2, 0.22), 0.1, 0.1)
+        path.moveTo(-0.91, 0.16)
+        path.lineTo(0.91, 0.16)
+        path.quadTo(0.8, 0.83, 0.44, 0.83)
+        path.lineTo(-0.44, 0.83)
+        path.quadTo(-0.8, 0.83, -0.91, 0.16)
+        for x, y in ((-0.52, -0.45), (0, -0.68), (0.52, -0.45)):
+            path.addEllipse(QRectF(x - 0.19, y - 0.19, 0.38, 0.38))
     elif kind in {"star", "sparkle"}:
         points = 5 if kind == "star" else 4
         for i in range(points * 2):
@@ -231,3 +247,15 @@ class EmotionMark:
 
     def alive(self, now: float) -> bool:
         return self.appearance(now)[1] > 0
+
+    def paint(self, painter: QPainter, now: float, x: float, y: float, size: int) -> None:
+        scale, opacity, lift = self.appearance(now)
+        if opacity <= 0:
+            return
+        painter.save()
+        painter.setOpacity(opacity)
+        painter.translate(x, y - lift * size)
+        painter.scale(scale, scale)
+        pixmap = symbol_pixmap(self.kind, size, round(painter.device().devicePixelRatioF(), 2))
+        painter.drawPixmap(-size // 2, -size // 2, pixmap)
+        painter.restore()
