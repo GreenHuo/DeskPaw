@@ -52,6 +52,87 @@ function Invoke-UpdateSmokeTest {
     Write-Host "Verified in-place $Mode update."
 }
 
+function Invoke-ManualUpgradeSmokeTest {
+    param([string]$Installer, [string]$Directory, [string]$ExpectedHash)
+    $target = Join-Path $Directory 'DeskPaw.exe'
+    $marker = 'DeskPaw: waiting for existing executable'
+    # Ordinary Setup without an update mode. Keep Restart Manager away from
+    # the test host, which deliberately owns the first conflicting handle.
+    $arguments = @(
+        '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS',
+        '/NOCLOSEAPPLICATIONS', "/DIR=`"$Directory`""
+    )
+
+    # A different payload rules out reporting success without installing.
+    [System.IO.File]::WriteAllText($target, 'Previous DeskPaw build')
+    $log = "$Directory-release.log"
+    $lock = [System.IO.File]::OpenRead($target)
+    try {
+        $upgrade = Start-Process -FilePath $Installer -ArgumentList ($arguments + "/LOG=`"$log`"") -PassThru
+        # Release only after Setup has observed the lock, regardless of startup time.
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
+        while (-not $upgrade.HasExited -and [DateTime]::UtcNow -lt $deadline) {
+            if ((Test-Path -LiteralPath $log) -and
+                ((Get-Content -LiteralPath $log -Raw -ErrorAction SilentlyContinue) -like "*$marker*")) { break }
+            Start-Sleep -Milliseconds 150
+        }
+    } finally {
+        $lock.Dispose()
+    }
+    if (-not $upgrade.WaitForExit(120000)) { throw "Manual upgrade timed out. See $log" }
+    if ($upgrade.ExitCode -ne 0 -or -not (Select-String -LiteralPath $log -SimpleMatch $marker -Quiet) -or
+        (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $ExpectedHash) {
+        throw "Setup did not wait for and replace the unlocked file (exit $($upgrade.ExitCode)). See $log"
+    }
+    Write-Host 'Verified manual upgrade after a temporary lock.'
+    Remove-Item -LiteralPath $log
+
+    # Keep a real PyInstaller process running until Setup exits. Server mode
+    # waits for stdin and needs no desktop session or saved pet settings.
+    $log = "$Directory-running.log"
+    $info = [System.Diagnostics.ProcessStartInfo]::new($target, '--mcp-excel-server')
+    $info.UseShellExecute = $false
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $server = [System.Diagnostics.Process]::Start($info)
+    try {
+        $blocked = Start-Process -FilePath $Installer -ArgumentList ($arguments + "/LOG=`"$log`"") -PassThru
+        if (-not $blocked.WaitForExit(90000)) { throw "Setup did not stop on a running executable. See $log" }
+        if ($server.HasExited) { throw 'DeskPaw exited before the lock check completed.' }
+        # Inno exit 7 means preparation stopped before the installation phase.
+        if ($blocked.ExitCode -ne 7 -or -not (Select-String -LiteralPath $log -SimpleMatch $marker -Quiet) -or
+            (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $ExpectedHash) {
+            throw "Expected a preflight failure and unchanged file (exit $($blocked.ExitCode)). See $log"
+        }
+    } finally {
+        $server.StandardInput.Close()
+        if (-not $server.WaitForExit(30000) -or $server.ExitCode -ne 0) {
+            throw 'DeskPaw did not exit cleanly after closing the test pipe.'
+        }
+        $server.Dispose()
+    }
+    Write-Host 'Verified manual upgrade refused to replace a running DeskPaw (exit 7).'
+    Remove-Item -LiteralPath $log
+
+    # Access denied (Win32 error 5) can also occur without a running process.
+    $log = "$Directory-readonly.log"
+    $attributes = [System.IO.File]::GetAttributes($target)
+    try {
+        [System.IO.File]::SetAttributes($target, $attributes -bor [System.IO.FileAttributes]::ReadOnly)
+        $blocked = Start-Process -FilePath $Installer -ArgumentList ($arguments + "/LOG=`"$log`"") -PassThru
+        if (-not $blocked.WaitForExit(90000)) { throw "Read-only check timed out. See $log" }
+        if ($blocked.ExitCode -ne 7 -or -not (Select-String -LiteralPath $log -SimpleMatch "$marker, error 5" -Quiet) -or
+            (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $ExpectedHash) {
+            throw "Expected access denied before replacement (exit $($blocked.ExitCode)). See $log"
+        }
+    } finally {
+        [System.IO.File]::SetAttributes($target, $attributes)
+    }
+    Write-Host 'Verified manual upgrade preserved read-only DeskPaw.exe (Windows error 5).'
+    Remove-Item -LiteralPath $log
+}
+
 function Find-InnoCompiler {
     $command = Get-Command ISCC.exe -ErrorAction SilentlyContinue
     if ($command) { return $command.Source }
@@ -97,6 +178,7 @@ $installedExe = Join-Path $installDir 'DeskPaw.exe'
 if ((Get-FileHash -LiteralPath $installedExe -Algorithm SHA256).Hash -ne $exeHash.Hash) {
     throw 'The installed DeskPaw.exe differs from the original package.'
 }
+Invoke-ManualUpgradeSmokeTest -Installer $setup -Directory $installDir -ExpectedHash $exeHash.Hash
 Invoke-UpdateSmokeTest -Installer $setup -Directory $installDir -Mode installed -ExpectedHash $exeHash.Hash
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GreenHuo.DeskPaw_is1'
 $registeredDir = Get-ItemPropertyValue -LiteralPath $uninstallKey -Name InstallLocation

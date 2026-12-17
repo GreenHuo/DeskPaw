@@ -1,4 +1,4 @@
-#define AppName "DeskPaw"
+﻿#define AppName "DeskPaw"
 #define AppVersion GetVersionNumbersString(AddBackslash(SourcePath) + "..\dist\DeskPaw.exe")
 
 [Setup]
@@ -38,6 +38,34 @@ Filename: "{app}\DeskPaw.exe"; Description: "运行 DeskPaw"; Flags: nowait post
 Filename: "{app}\DeskPaw.exe"; WorkingDir: "{app}"; Flags: nowait; Check: RelaunchAfterUpdate
 
 [Code]
+const
+  OpenExisting = 3;
+  DirectoryHandle = $02000000;  { FILE_FLAG_BACKUP_SEMANTICS }
+  AddFile = $0002;              { FILE_ADD_FILE on a directory }
+  ReplaceFileAccess = $00010002; { DELETE or FILE_WRITE_DATA on a file }
+  ShareAll = 7;                  { FILE_SHARE_READ, WRITE and DELETE }
+
+function OpenForCheck(Path: String; Access, Sharing: Cardinal; Security: THandle;
+  Creation, Flags: Cardinal; Template: THandle): THandle;
+  external 'CreateFileW@kernel32.dll stdcall';
+function CloseCheckHandle(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+{ OPEN_EXISTING only checks access. Never rename, truncate or delete the old app
+  to find out whether the installer can replace it. }
+function CheckAccess(Path: String; Access, Sharing, Flags: Cardinal): Integer;
+var
+  Handle: THandle;
+begin
+  Handle := OpenForCheck(Path, Access, Sharing, 0, OpenExisting, Flags, 0);
+  if Handle = THandle(-1) then
+    Result := DLLGetLastError
+  else begin
+    CloseCheckHandle(Handle);
+    Result := 0;
+  end;
+end;
+
 function UpdateMode: String;
 begin
   Result := Lowercase(ExpandConstant('{param:DESKPAWUPDATE|}'));
@@ -60,31 +88,51 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Target: String;
-  Probe: TFileStream;
-  Attempt: Integer;
+  Folder, Target: String;
+  Attempt, WaitSteps, ErrorCode: Integer;
 begin
   Result := '';
-  if not IsUpdate then Exit;
-  if (UpdateMode <> 'installed') and not IsPortableUpdate then begin
-    Result := '未知的 DeskPaw 更新方式。';
-    Exit;
-  end;
+  Folder := ExpandConstant('{app}');
   Target := ExpandConstant('{app}\DeskPaw.exe');
-  if (ExpandConstant('{param:DIR|}') = '') or not FileExists(Target) then begin
-    Result := '未在指定目录找到 DeskPaw.exe，请从原程序重新检查更新。';
+  if IsUpdate then begin
+    if (UpdateMode <> 'installed') and not IsPortableUpdate then begin
+      Result := '未知的 DeskPaw 更新方式。';
+      Exit;
+    end;
+    if (ExpandConstant('{param:DIR|}') = '') or not FileExists(Target) then begin
+      Result := '未在指定目录找到 DeskPaw.exe，请从原程序重新检查更新。';
+      Exit;
+    end;
+  end;
+
+  if not DirExists(Folder) then Exit;
+  ErrorCode := CheckAccess(Folder, AddFile, ShareAll, DirectoryHandle);
+  if ErrorCode <> 0 then begin
+    Result := '无法写入安装目录，请确认当前账户有写入权限，或选择其他目录。' +
+      #13#10 + Folder + #13#10 + SysErrorMessage(ErrorCode);
     Exit;
   end;
 
-  { Both the desktop and its PyInstaller bootloader must have released the file. }
-  for Attempt := 1 to 120 do begin
-    try
-      Probe := TFileStream.Create(Target, fmOpenReadWrite or fmShareExclusive);
-      Probe.Free;
-      Exit;
-    except
-      Sleep(250);
+  { Manual installs reach this point before Restart Manager. Give immediate
+    guidance to tray users. Silent upgrades start while DeskPaw is exiting. }
+  if WizardSilent then WaitSteps := 120 else WaitSteps := 4;
+  repeat
+    for Attempt := 0 to WaitSteps do begin
+      ErrorCode := CheckAccess(Target, ReplaceFileAccess, 0, 0);
+      if (ErrorCode = 0) or ((ErrorCode = 2) and not IsUpdate) then begin
+        Result := '';
+        Exit;
+      end;
+      if Attempt = 0 then
+        Log('DeskPaw: waiting for existing executable, error ' + IntToStr(ErrorCode));
+      if Attempt < WaitSteps then Sleep(250);
     end;
-  end;
-  Result := '无法更新 DeskPaw.exe。请关闭小八，确认目录可写后重试。';
+    Result := '暂时无法替换 DeskPaw.exe，旧版文件尚未更改。' + #13#10#13#10 +
+      '请右键桌宠或任务栏托盘里的爪印，选择“退出”。只关闭管理台或隐藏桌宠，程序仍会运行。' +
+      #13#10 + '退出后等几秒再重试。若仍失败，请检查文件是否只读、当前账户的修改权限及安全软件的拦截记录。' +
+      #13#10#13#10 + Target + #13#10 + 'Windows ' + IntToStr(ErrorCode) +
+      ' · ' + SysErrorMessage(ErrorCode);
+    if WizardSilent then
+      Exit;
+  until SuppressibleMsgBox(Result, mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY;
 end;
