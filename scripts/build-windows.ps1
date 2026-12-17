@@ -56,11 +56,10 @@ function Invoke-ManualUpgradeSmokeTest {
     param([string]$Installer, [string]$Directory, [string]$ExpectedHash)
     $target = Join-Path $Directory 'DeskPaw.exe'
     $marker = 'DeskPaw: waiting for existing executable'
-    # Ordinary Setup without an update mode. Keep Restart Manager away from
-    # the test host, which deliberately owns the first conflicting handle.
+    # Exercise ordinary Setup defaults, without the updater's mode or close flags.
     $arguments = @(
         '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS',
-        '/NOCLOSEAPPLICATIONS', "/DIR=`"$Directory`""
+        "/DIR=`"$Directory`""
     )
 
     # A different payload rules out reporting success without installing.

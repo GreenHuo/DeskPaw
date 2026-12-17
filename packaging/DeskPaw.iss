@@ -20,8 +20,10 @@ CreateUninstallRegKey=not IsPortableUpdate
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-CloseApplications=yes
+; Only check DeskPaw's target. Never ask Restart Manager to close other apps.
+CloseApplications=no
 RestartApplications=no
+SetupLogging=yes
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务："; Flags: unchecked
@@ -34,7 +36,7 @@ Name: "{autoprograms}\DeskPaw"; Filename: "{app}\DeskPaw.exe"; WorkingDir: "{app
 Name: "{autodesktop}\DeskPaw"; Filename: "{app}\DeskPaw.exe"; WorkingDir: "{app}"; Tasks: desktopicon; Check: not IsPortableUpdate
 
 [Run]
-Filename: "{app}\DeskPaw.exe"; Description: "运行 DeskPaw"; Flags: nowait postinstall skipifsilent; Check: not IsUpdate
+Filename: "{app}\DeskPaw.exe"; Description: "运行 DeskPaw"; Flags: nowait postinstall unchecked skipifsilent; Check: not IsUpdate
 Filename: "{app}\DeskPaw.exe"; WorkingDir: "{app}"; Flags: nowait; Check: RelaunchAfterUpdate
 
 [Code]
@@ -44,6 +46,7 @@ const
   AddFile = $0002;              { FILE_ADD_FILE on a directory }
   ReplaceFileAccess = $00010002; { DELETE or FILE_WRITE_DATA on a file }
   ShareAll = 7;                  { FILE_SHARE_READ, WRITE and DELETE }
+  PetLineBreak = #13#10;
 
 function OpenForCheck(Path: String; Access, Sharing: Cardinal; Security: THandle;
   Creation, Flags: Cardinal; Template: THandle): THandle;
@@ -109,12 +112,11 @@ begin
   ErrorCode := CheckAccess(Folder, AddFile, ShareAll, DirectoryHandle);
   if ErrorCode <> 0 then begin
     Result := '无法写入安装目录，请确认当前账户有写入权限，或选择其他目录。' +
-      #13#10 + Folder + #13#10 + SysErrorMessage(ErrorCode);
+      PetLineBreak + Folder + PetLineBreak + SysErrorMessage(ErrorCode);
     Exit;
   end;
 
-  { Manual installs reach this point before Restart Manager. Give immediate
-    guidance to tray users. Silent upgrades start while DeskPaw is exiting. }
+  { Prompt tray users promptly. Silent upgrades start while DeskPaw is exiting. }
   if WizardSilent then WaitSteps := 120 else WaitSteps := 4;
   repeat
     for Attempt := 0 to WaitSteps do begin
@@ -127,10 +129,10 @@ begin
         Log('DeskPaw: waiting for existing executable, error ' + IntToStr(ErrorCode));
       if Attempt < WaitSteps then Sleep(250);
     end;
-    Result := '暂时无法替换 DeskPaw.exe，旧版文件尚未更改。' + #13#10#13#10 +
+    Result := '暂时无法替换 DeskPaw.exe，旧版文件尚未更改。' + PetLineBreak + PetLineBreak +
       '请右键桌宠或任务栏托盘里的爪印，选择“退出”。只关闭管理台或隐藏桌宠，程序仍会运行。' +
-      #13#10 + '退出后等几秒再重试。若仍失败，请检查文件是否只读、当前账户的修改权限及安全软件的拦截记录。' +
-      #13#10#13#10 + Target + #13#10 + 'Windows ' + IntToStr(ErrorCode) +
+      PetLineBreak + '退出后等几秒再重试。若仍失败，请检查文件是否只读、当前账户的修改权限及安全软件的拦截记录。' +
+      PetLineBreak + PetLineBreak + Target + PetLineBreak + 'Windows ' + IntToStr(ErrorCode) +
       ' · ' + SysErrorMessage(ErrorCode);
     if WizardSilent then
       Exit;

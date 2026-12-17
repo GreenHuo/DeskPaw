@@ -75,7 +75,18 @@ def run(report: Path) -> int:
         app.processEvents()
         assert all(not w.grab().isNull() for w in windows), "Unable to render UI"
         checks.append("pet-management-chat-render")
-        pet.move(app.primaryScreen().availableGeometry().center())
+        screen = app.primaryScreen().availableGeometry()
+        assert not pet.isFullScreen() and not pet.isMaximized()
+        assert not pet.geometry().contains(screen), "Pet covers the desktop"
+        assert pet.mask().isEmpty() or pet.rect().contains(pet.mask().boundingRect())
+        image = pet.grab().toImage()
+        assert image.hasAlphaChannel() and all(
+            image.pixelColor(x, y).alpha() == 0
+            for x in (0, image.width() - 1)
+            for y in (0, image.height() - 1)
+        ), "Pet background is opaque"
+        checks.append("pet-window-bounds-and-transparency")
+        pet.move(screen.center())
         pet.dragging = True
         pet._finish_drag()
         assert pet.drop_from_y is None and pet.height() == pet.normal_height

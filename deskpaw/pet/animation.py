@@ -163,7 +163,9 @@ class PetAnimationMixin:
         mask = mask.united(QRegion(self._shadow_geometry()[0].toRect(), QRegion.RegionType.Ellipse))
         if self.state == "sleep" or (self.bubble and time.monotonic() < self.bubble_until):
             mask = mask.united(QRegion(self._bubble_rect().toRect()))
-        self.setMask(mask)
+        # The first resize precedes monitor placement, so the projected shadow
+        # can still be far outside the actual window at startup.
+        self.setMask(mask.intersected(QRegion(self.rect())))
 
     def _transition_source(self, now: float) -> PoseSource:
         motion = self._body_motion(now)

@@ -98,6 +98,19 @@ class DesktopUiTests(unittest.TestCase):
         self.pet.shutdown()
         self.pet.close()
 
+    def test_windows_shadow_mask_stays_inside_the_pet_before_placement(self):
+        pet = self.pet
+        with (
+            patch("deskpaw.pet.animation.sys.platform", "win32"),
+            patch.object(pet, "_floor_y", return_value=pet.y() + 400),
+        ):
+            pet._update_mask()
+            self.assertEqual(pet.mask().boundingRect(), pet.rect())
+            pet._sync_ground_span()
+            self.assertTrue(pet.rect().contains(pet.mask().boundingRect()))
+            self.assertGreater(pet.mask().boundingRect().bottom(), pet.normal_height)
+            self.assertFalse(pet.mask().contains(QPoint(pet.width() // 2, pet.normal_height + 50)))
+
     def test_hide_show_and_fallback_panel_recovery(self):
         controls = DesktopControls(self.pet)
         self.pet.desktop_controls = controls
