@@ -22,7 +22,7 @@ class SleepPose(NamedTuple):
 SLEEP_POSES = {
     "prone": SleepPose("sleep", (0.14, 0.70), "flat", 20),
     "flat": SleepPose("sleep_flat", (0.20, 0.80), "belly", 22),
-    "belly": SleepPose("sleep_belly", (0.24, 0.63), "curl", 26),
+    "belly": SleepPose("sleep_belly", (0.25, 0.72), "curl", 26),
     "curl": SleepPose("sleep_curl", (0.49, 0.71), "prone", 32),
 }
 

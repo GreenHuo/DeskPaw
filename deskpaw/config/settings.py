@@ -142,6 +142,7 @@ class Settings:
     mcp_http_servers: list[MCPHTTPServerConfig] = field(default_factory=list)
     rest_reminders: bool = True
     rest_minutes: int = 60
+    check_updates: bool = True
 
     @classmethod
     def load(cls, path: Path | None = None) -> Settings:
@@ -149,6 +150,7 @@ class Settings:
         data = read_json_object(path)
         defaults = cls()
         reminders = data.get("rest_reminders")
+        updates = data.get("check_updates")
         minutes = data.get("rest_minutes")
         if type(minutes) is not int or not 1 <= minutes <= MAX_REST_MINUTES:
             minutes = defaults.rest_minutes
@@ -167,6 +169,7 @@ class Settings:
             idle_seconds=idle_seconds,
             rest_reminders=reminders if isinstance(reminders, bool) else defaults.rest_reminders,
             rest_minutes=minutes,
+            check_updates=updates if isinstance(updates, bool) else defaults.check_updates,
             pet_name=_text(data.get("pet_name"), defaults.pet_name, 40),
             owner_name=_text(data.get("owner_name"), "", 40),
             personality=_text(data.get("personality"), defaults.personality, 500),

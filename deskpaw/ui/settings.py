@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from deskpaw import __version__
 from deskpaw.config import (
     Settings,
     credential_store_name,
@@ -32,6 +33,7 @@ from deskpaw.config import (
     save_mcp_token,
 )
 from deskpaw.config.settings import MAX_REST_MINUTES
+from deskpaw.platform.windows_update import packaged_windows
 from deskpaw.ui.theme import STYLE, card, label
 
 from .mcp_settings import MCPDraft, MCPServerPage
@@ -72,6 +74,14 @@ class SettingsDialog(QDialog):
         self.tabs.setCurrentIndex(indices.get(initial_tab, indices["pet"]))
 
         buttons = QHBoxLayout()
+        self.check_updates = QCheckBox("自动检查更新")
+        self.check_updates.setChecked(settings.check_updates)
+        self.check_updates.setToolTip(
+            "启动后及运行期间每天检查 GitHub 正式版，由你决定是否下载和重启。"
+        )
+        if packaged_windows():
+            buttons.addWidget(self.check_updates)
+            buttons.addWidget(label(f"v{__version__}"))
         buttons.addStretch()
         cancel = QPushButton("取消")
         cancel.clicked.connect(self.reject)
@@ -301,6 +311,7 @@ class SettingsDialog(QDialog):
                 idle_seconds=self.idle.value(),
                 rest_reminders=self.rest_reminders.isChecked(),
                 rest_minutes=self.rest_minutes.value(),
+                check_updates=self.check_updates.isChecked(),
                 pet_name=self.pet_name.text().strip(),
                 owner_name=self.owner_name.text().strip(),
                 personality=self.personality.toPlainText().strip(),

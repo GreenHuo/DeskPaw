@@ -27,9 +27,11 @@ from PySide6.QtWidgets import (
 
 from deskpaw.core.bond import ACTIVITIES, CARE_INTERVAL
 from deskpaw.pet.constants import IDLE_PLAY
+from deskpaw.platform.windows_update import packaged_windows
 from deskpaw.ui import actions
 from deskpaw.ui.panel_art import action_icon, meadow, play_icon
 from deskpaw.ui.theme import PANEL_STYLE, STYLE, icon, label
+from deskpaw.ui.updates import UpdateDialog
 
 
 def paw_icon() -> QIcon:
@@ -388,6 +390,7 @@ class DesktopControls(QObject):
         self.pet = pet
         self.panel = ControlDialog(pet)
         self.tray = QSystemTrayIcon(paw_icon(), self)
+        self.updater = UpdateDialog(pet, self.tray) if packaged_windows() else None
         self.tray.setToolTip("DeskPaw · 点击爪印打开快速控制")
         self.menu = QMenu()
         self.menu.setStyleSheet(STYLE)
@@ -397,6 +400,8 @@ class DesktopControls(QObject):
         self._populate()
 
     def start(self) -> None:
+        if self.updater is not None:
+            self.updater.start()
         self.panel.refresh()
         if QSystemTrayIcon.isSystemTrayAvailable():
             self.tray.show()

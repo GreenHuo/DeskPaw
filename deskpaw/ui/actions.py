@@ -138,6 +138,9 @@ def populate_menu(menu: QMenu, pet: PetWindow) -> None:
     if pet.desktop_controls is not None:
         add_action(menu, "宠物管理", "pet", pet.desktop_controls.show_panel)
     add_action(menu, "设置", "settings", pet.open_settings)
+    if pet.desktop_controls is not None and pet.desktop_controls.updater is not None:
+        updater = pet.desktop_controls.updater
+        add_action(menu, updater.menu_title(), "window", updater.show_status)
     add_action(menu, "退出", "quit", QApplication.instance().quit)
 
 

@@ -301,6 +301,7 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, ZoomiesMixi
             ):
                 self.next_rest = now + 5
                 return
+            controls.tray.setProperty("notificationKind", "rest")
             controls.tray.showMessage(f"{self.settings.pet_name} · 休息提醒", message)
         else:
             self.ambient_reply = ""

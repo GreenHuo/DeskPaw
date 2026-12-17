@@ -14,10 +14,21 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
           architecture: x64
+      - name: Check the release tag against the application version
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        shell: bash
+        run: |
+          version=$(python -c "from deskpaw import __version__; print(__version__, end='')")
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Expected tag v$version"
+            exit 1
+          fi
       - name: Test and package Windows application and installer
         shell: pwsh
         run: ./scripts/build-windows.ps1
@@ -41,3 +52,46 @@ jobs:
             dist/windows-self-test.json
             dist/windows-installer-self-test.json
           if-no-files-found: error
+
+  publish:
+    needs: windows-x64
+    if: >-
+      github.repository == 'GreenHuo/DeskPaw' &&
+      github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # Fetch the original tag annotation for the in-app release notes.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+          sparse-checkout: /deskpaw/__init__.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: DeskPaw-*-x64
+          path: dist
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Publish tested Windows packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+            echo "::error::Release tag no longer points to the tested commit"
+            exit 1
+          fi
+          test -s dist/DeskPaw-Setup-x64.exe
+          test -s dist/DeskPaw-Windows-x64.zip
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "::error::This version already has a release"
+            exit 1
+          fi
+          # With assets, gh creates a draft and publishes only after both uploads.
+          gh release create "$GITHUB_REF_NAME" --verify-tag --notes-from-tag \
+            --title "DeskPaw $GITHUB_REF_NAME" \
+            dist/DeskPaw-Setup-x64.exe dist/DeskPaw-Windows-x64.zip
