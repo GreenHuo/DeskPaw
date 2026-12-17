@@ -5,7 +5,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QSize
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QApplication
 
 from deskpaw.pet.gait import (
@@ -63,6 +63,31 @@ class GaitTests(unittest.TestCase):
         self.assertNotEqual(run_gait.frame_at(0.25).toImage(), walk_gait.frame_at(0.25).toImage())
         head = run_gait.frame_at(0).toImage().pixel(32, 30)
         self.assertTrue(all(frame.toImage().pixel(32, 30) == head for frame in run_gait.frames))
+
+    def test_running_leg_edges_stay_continuous_below_the_coat(self):
+        source = QPixmap(
+            str(Path(__file__).parents[1] / "deskpaw" / "assets" / "corgi-run-facing.png")
+        )
+        for width, height in ((134, 112), (320, 267), (384, 320)):
+            gait = RunningGait(source, QSize(width, height))
+            for index, frame in enumerate(gait.frames):
+                with self.subTest(width=width, frame=index):
+                    image = frame.toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+                    alpha = bytes(image.constBits())[3::4]
+                    # A stationary leg stump used to end in a horizontal ledge
+                    # across the front and rear outlines at source row 960.
+                    previous = None
+                    for y in range(round(900 * height / 1145), round(970 * height / 1145) + 1):
+                        row = alpha[y * width : (y + 1) * width]
+                        solid = [x for x, opacity in enumerate(row) if opacity > 128]
+                        self.assertTrue(solid)
+                        edges = solid[0], solid[-1]
+                        if previous:
+                            for x, last in zip(edges, previous):
+                                self.assertLessEqual(
+                                    abs(x - last), 6, f"Leg discontinuity at y={y}"
+                                )
+                        previous = edges
 
 
 if __name__ == "__main__":

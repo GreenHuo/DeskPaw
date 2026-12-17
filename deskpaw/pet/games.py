@@ -249,9 +249,9 @@ class PetGamesMixin:
         if abs(dx) > 5 and dx * self.direction < 0:
             if self.state == "fetch":
                 now = time.monotonic()
-                previous, motion, interrupted = self._transition_source(now)
+                source = self._transition_source(now)
                 self.direction *= -1
-                self._begin_pose_transition(previous, motion, snapshot=interrupted, started=now)
+                self._begin_pose_transition(source, now)
             else:
                 self.direction *= -1
         candidate = QPoint(*step)

@@ -187,7 +187,7 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, ZoomiesMixi
             return
         spec = POSES[state]
         now = time.monotonic()
-        previous_pose, previous_motion, interrupted = self._transition_source(now)
+        source = self._transition_source(now)
         if self.state == "sleep":
             self.sleep_choice = "auto"
             self.sleep_pose = "prone"
@@ -211,9 +211,7 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, ZoomiesMixi
         self.state_since = now
         if state == "zoomies":
             self._start_zoomies()
-        self._begin_pose_transition(
-            previous_pose, previous_motion, snapshot=interrupted, started=now
-        )
+        self._begin_pose_transition(source, now)
         self._effect_events = list(spec.events)
         self._show_mark(state, now)
         self._emit_specs(spec.particles)
@@ -387,9 +385,9 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, ZoomiesMixi
             self._scene_line(name)
 
     def _stop_roaming(self, now: float) -> None:
-        previous, motion, snapshot = self._transition_source(now)
+        source = self._transition_source(now)
         self.roam_until = 0
-        self._begin_pose_transition(previous, motion, snapshot=snapshot, started=now)
+        self._begin_pose_transition(source, now)
 
     def _advance_roaming(self, now: float, dt: float) -> None:
         if not self.settings.roam or self.desktop.locked:
@@ -397,7 +395,7 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, ZoomiesMixi
         if self.roam_until and now >= self.roam_until:
             self._stop_roaming(now)
         if not self.roam_until and now >= self.next_roam:
-            previous, motion, snapshot = self._transition_source(now)
+            source = self._transition_source(now)
             self.roam_started = now
             self.walk_distance = 0
             self.roam_x = float(self.x())
@@ -405,7 +403,7 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, ZoomiesMixi
             self.next_idle_action = self.roam_until + self.bond.idle_delay(random)
             self.direction = random.choice((-1, 1))
             self.next_roam = now + random.uniform(11, 20)
-            self._begin_pose_transition(previous, motion, snapshot=snapshot, started=now)
+            self._begin_pose_transition(source, now)
             if self.settings.ambient_chatter and random.random() < 0.35:
                 self._scene_line("roam", 1.8)
         if now >= self.roam_until:

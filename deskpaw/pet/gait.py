@@ -11,52 +11,27 @@ from PySide6.QtGui import (
     QImage,
     QLinearGradient,
     QPainter,
-    QPainterPath,
     QPixmap,
-    QPolygonF,
+    QTransform,
 )
 
 
 @dataclass(frozen=True)
 class Leg:
     name: str
-    outline: tuple[tuple[int, int], ...]
+    shin: tuple[int, int, int, int]
     hip: tuple[int, int]
     paw: tuple[int, int]
     offset: float
 
 
-# Coordinates are on the supplied 1374 × 1145 reference. Lower legs are
-# isolated so the head and torso remain on exactly the same pixels each frame.
+# Shin bounds (left, top, right, ankle) on the supplied 1374 × 1145 artwork.
+# The crop continues below the ankle to include the entire paw.
 LEGS = (
-    Leg(
-        "far_front",
-        ((240, 925), (375, 865), (445, 915), (445, 1145), (200, 1145), (195, 990)),
-        (330, 910),
-        (320, 1070),
-        0.5,
-    ),
-    Leg(
-        "near_front",
-        ((450, 925), (570, 865), (670, 925), (650, 1145), (425, 1145), (425, 990)),
-        (535, 910),
-        (520, 1100),
-        0.0,
-    ),
-    Leg(
-        "far_hind",
-        ((885, 900), (1010, 850), (1075, 905), (1075, 1145), (810, 1145), (830, 975)),
-        (965, 905),
-        (945, 1030),
-        0.0,
-    ),
-    Leg(
-        "near_hind",
-        ((1130, 905), (1275, 850), (1374, 905), (1374, 1145), (1080, 1145), (1100, 975)),
-        (1190, 910),
-        (1215, 1080),
-        0.5,
-    ),
+    Leg("far_front", (200, 873, 446, 1000), (330, 910), (320, 1070), 0.5),
+    Leg("near_front", (452, 873, 650, 1028), (535, 910), (520, 1100), 0.0),
+    Leg("far_hind", (880, 853, 1075, 965), (965, 905), (945, 1030), 0.0),
+    Leg("near_hind", (1075, 853, 1374, 1010), (1190, 910), (1215, 1080), 0.5),
 )
 
 
@@ -122,27 +97,24 @@ class WalkingGait:
     def _render_frames(self) -> tuple[QPixmap, ...]:
         source = self.source
         ratio_x, ratio_y = source.width() / 1374, source.height() / 1145
-        paths: list[QPainterPath] = []
-        body = QPainterPath()
-        body.addRect(QRectF(0, 0, source.width(), source.height()))
-        for leg in LEGS:
-            path = QPainterPath()
-            path.addPolygon(QPolygonF([QPointF(x * ratio_x, y * ratio_y) for x, y in leg.outline]))
-            path.closeSubpath()
-            paths.append(path)
-            body = body.subtracted(path)
 
-        # Original upper fur overlaps the articulated lower legs with a soft
-        # edge. It conceals the hip seam without leaving duplicate feet.
+        # Feather along the chest, belly and rump separately so the stationary
+        # coat covers the joints without leaving parts of the old legs behind.
         upper = QPixmap(source.size())
         upper.fill(Qt.GlobalColor.transparent)
         painter = QPainter(upper)
         painter.drawPixmap(0, 0, source)
         painter.setCompositionMode(QPainter.CompositionMode_DestinationIn)
-        gradient = QLinearGradient(0, 940 * ratio_y, 0, 980 * ratio_y)
-        gradient.setColorAt(0, QColor(0, 0, 0, 255))
-        gradient.setColorAt(1, QColor(0, 0, 0, 0))
-        painter.fillRect(QRectF(0, 0, source.width(), source.height()), gradient)
+        painter.scale(ratio_x, ratio_y)
+        for left, right, start, end in (
+            (0, 410, 878, 910),
+            (410, 850, 912, 940),
+            (850, 1374, 873, 900),
+        ):
+            gradient = QLinearGradient(0, start, 0, end)
+            gradient.setColorAt(0, QColor(0, 0, 0, 255))
+            gradient.setColorAt(1, QColor(0, 0, 0, 0))
+            painter.fillRect(QRectF(left, 0, right - left, 1145), gradient)
         painter.end()
 
         frames = []
@@ -152,25 +124,38 @@ class WalkingGait:
             painter = QPainter(image)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            painter.scale(self.size.width() / source.width(), self.size.height() / source.height())
-            painter.save()
-            painter.setClipPath(body)
-            painter.drawPixmap(0, 0, source)
-            painter.restore()
-            for leg, path in zip(LEGS, paths):
-                dx, dy, angle, _, _ = self.motion(leg, index / self.FRAME_COUNT)
-                hip_x, hip_y = leg.hip
-                hip_x *= ratio_x
-                hip_y *= ratio_y
-                painter.save()
-                painter.translate(dx * ratio_x, dy * ratio_y)
-                painter.translate(hip_x, hip_y)
-                painter.rotate(angle)
-                painter.translate(-hip_x, -hip_y)
-                painter.setClipPath(path)
-                painter.drawPixmap(0, 0, source)
-                painter.restore()
-            painter.drawPixmap(0, 0, upper)
+            painter.scale(self.size.width() / 1374, self.size.height() / 1145)
+            for leg in LEGS:
+                _, _, angle, x, y = self.motion(leg, index / self.FRAME_COUNT)
+                paw = QTransform().translate(x, y).rotate(angle).translate(-leg.paw[0], -leg.paw[1])
+                left, top, right, ankle = leg.shin
+                root = leg.hip[0]
+                joint = paw.map(QPointF(root, ankle))
+
+                # Keep the upper joint fixed. The shin's horizontal axis matches
+                # the rigid paw, so their whole shared ankle edge stays together.
+                shin = QTransform(
+                    paw.m11(),
+                    paw.m12(),
+                    (joint.x() - root) / (ankle - top),
+                    (joint.y() - top) / (ankle - top),
+                    root,
+                    top,
+                ).translate(-root, -top)
+                # Slight overlap prevents a transparent antialiasing seam.
+                for transform, y1, y2 in ((shin, top, ankle + 3), (paw, ankle - 3, 1145)):
+                    rect = QRectF(left, y1, right - left, y2 - y1)
+                    crop = QRectF(
+                        left * ratio_x,
+                        y1 * ratio_y,
+                        rect.width() * ratio_x,
+                        rect.height() * ratio_y,
+                    )
+                    painter.save()
+                    painter.setTransform(transform, True)
+                    painter.drawPixmap(rect, source, crop)
+                    painter.restore()
+            painter.drawPixmap(QRectF(0, 0, 1374, 1145), upper, QRectF(upper.rect()))
             painter.end()
             frames.append(QPixmap.fromImage(image))
         return tuple(frames)

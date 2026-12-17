@@ -158,6 +158,28 @@ class DesktopUiTests(unittest.TestCase):
         self.pet.start_fetch_game()
         self.assertEqual(self.pet.game_mode, "flying")
 
+    def test_pausing_or_locking_mid_stride_starts_from_the_visible_pose(self):
+        pet = self.pet
+        with patch("time.monotonic", return_value=time.monotonic()) as clock:
+            for toggle, direction in ((pet.set_paused, 1), (pet.set_locked, -1)):
+                with self.subTest(control=toggle.__name__):
+                    clock.return_value += 1
+                    now = clock.return_value
+                    pet.roam_until = now + 1
+                    pet.direction = direction
+                    pet.walk_distance = 17
+                    position = pet.pos()
+                    walking = pet._pose_snapshot(now).toImage()
+                    toggle(True)
+                    self.assertFalse(pet.roam_until)
+                    self.assertEqual(pet._pose_snapshot(now).toImage(), walking)
+                    clock.return_value += 0.5
+                    pet._tick()
+                    self.assertEqual(pet.pos(), position)
+                    self.assertEqual(pet._active_pixmap(), pet.sit_pixmap)
+                    self.assertNotEqual(pet._pose_snapshot(clock.return_value).toImage(), walking)
+                    toggle(False)
+
     def test_perch_tracks_move_resize_and_window_disappearing(self):
         walk_gait = self.pet.walk_gait
         self.pet.perch_on(self.surface, 0.3)

@@ -28,6 +28,7 @@ SPRITES = {
     "sleep_flat": Sprite("corgi-sleep-flat.png", "lie"),
     "sleep_turn": Sprite("corgi-sleep-turn.png", "lie"),
     "sleep_belly": Sprite("corgi-sleep-belly.png", "lie"),
+    "wake": Sprite("corgi-wake.png", "lie"),
     "slipper": Sprite("corgi-chew-slipper.png", "lie"),
     "slipper_tug": Sprite("corgi-chew-slipper-tug.png", "lie"),
     "cable": Sprite("corgi-chew-cable.png", "lie"),
@@ -102,7 +103,7 @@ class ScaledSprites:
 
     def _register(self, frame: QPixmap, family: str) -> None:
         key = frame.cacheKey()
-        if family in {"lie", "stand"}:
+        if family in {"lie", "stand", "walk"}:
             # Ignore stray translucent pixels below the fur when planting paws.
             mask = QBitmap.fromImage(
                 frame.toImage().createAlphaMask(Qt.ImageConversionFlag.ThresholdAlphaDither)

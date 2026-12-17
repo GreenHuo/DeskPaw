@@ -28,8 +28,15 @@ class PoseLayer(NamedTuple):
     opacity: float = 1.0
 
 
+class PoseSource(NamedTuple):
+    sprite: QPixmap
+    motion: BodyMotion
+    snapshot: bool
+    speech_height: float
+
+
 class TransitionSpec(NamedTuple):
-    style: Literal["bridge", "fade", "motion"] = "bridge"
+    style: Literal["bridge", "fade", "motion", "turn"] = "bridge"
     duration: float = 0.20
     via: Literal["sit", "side_sit"] | None = None
 
@@ -62,15 +69,31 @@ def transition_spec(
     if source == target == "run":
         return TransitionSpec("bridge", 0.16, "sit")
     families = {source, target}
+    if not snapshot and (
+        (
+            previous_motion is not None
+            and previous_motion.x_scale * target_motion.x_scale < 0
+            and families & {"walk", "run"}
+            and families & {"stand", "side_sit", "lie", "air"}
+        )
+        or ("back" in families and families & {"stand", "lie"})
+    ):
+        # Cross the front view instead of dissolving between opposite faces.
+        return TransitionSpec("bridge", 0.28, "sit")
     if "sit" in families and families & {"stand", "walk", "run", "lie", "air"}:
         return TransitionSpec("bridge", 0.32 if "lie" in families else 0.28, "side_sit")
     return TransitionSpec()
 
 
+def loop_blend_seconds(period: float) -> float:
+    # Long prop cycles move the head much farther than a paw or a dangling foot.
+    return min(0.45 * period, 0.06 if period >= 0.3 else 0.11)
+
+
 def loop_blend(elapsed: float, period: float) -> float:
     """Cap longer blends to keep two different muzzle positions from lingering."""
     fraction = (max(0.0, elapsed) / period) % 1.0
-    blend = min(0.45, 0.11 / period)
+    blend = loop_blend_seconds(period) / period
     return smoothstep(1 - (1 - fraction) / blend)
 
 
@@ -84,6 +107,7 @@ class PoseTransition:
     snapshot: bool = False
     via: QPixmap | None = None
     turn_frames: tuple[QPixmap, ...] = ()
+    speech_height: float | None = None
 
     def progress(self, now: float) -> float:
         return max(0.0, min(1.0, (now - self.started) / self.duration))
@@ -94,14 +118,17 @@ class PoseTransition:
             return target
         return self.motion.toward(target, smoothstep(progress))
 
-    def height_at(self, now: float, previous: float, current: float) -> float:
+    def height_at(self, now: float, previous: float, current: float, peak: float = 0) -> float:
         """Raise speech early when standing, lower it late when lying down."""
         progress = self.progress(now)
-        if current < previous:
-            amount = smoothstep((progress - 0.55) / 0.45)
-        else:
-            amount = smoothstep(progress / 0.35)
-        return previous + (current - previous) * amount
+        # The ears of a front-facing pivot may be higher than either endpoint.
+        peak = max(peak, previous, current)
+        rise, fall = (0.22, 0.25) if self.via is not None else (0.35, 0.45)
+        return (
+            previous
+            + (peak - previous) * smoothstep(progress / rise)
+            - (peak - current) * smoothstep((progress - 1 + fall) / fall)
+        )
 
     def layers(
         self, current: QPixmap, sleeping: QPixmap | None, progress: float
@@ -114,7 +141,9 @@ class PoseTransition:
             frames = (previous, *self.turn_frames, current)
             step = progress * (len(frames) - 1)
             index = min(int(step), len(frames) - 2)
-            blend = smoothstep((step - index - 0.29) / 0.42)
+            # Leave the real in-between poses on screen and limit double outlines.
+            span = min(0.42, 0.065 * (len(frames) - 1) / self.duration)
+            blend = smoothstep(0.5 + (step - index - 0.5) / span)
             dip = math.sin(math.pi * progress) ** 2 * math.cos(2 * math.pi * progress)
             width, height = 1 + 0.025 * dip, 1 - 0.05 * dip
             return tuple(

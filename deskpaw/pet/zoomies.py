@@ -82,7 +82,7 @@ class ZoomiesMixin:
         position, direction, size = self._zoom_loop.sample(progress)
         turning = direction != self.direction and progress < 1
         if turning:
-            previous, motion, snapshot = self._transition_source(now)
+            source = self._transition_source(now)
             self.direction = direction
         dx, dy = position.x() - self.x(), position.y() - self.y()
         # Longer galloping strides than in the short fetch chase.
@@ -91,7 +91,7 @@ class ZoomiesMixin:
         self._rest_y = self._zoomies_rest_y if progress >= 1 else position.y()
         self.move(position)
         if turning:
-            self._begin_pose_transition(previous, motion, snapshot=snapshot, started=now)
+            self._begin_pose_transition(source, now)
             # Show the rump on the far turn, the face on the near turn.
             turn = self._pose_transition
             if dy < 0 and turn and turn.via is self.sit_pixmap and not self.back_pixmap.isNull():

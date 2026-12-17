@@ -26,11 +26,13 @@ from .magic import paint_spell
 from .motion import (
     BodyMotion,
     PoseLayer,
+    PoseSource,
     PoseTransition,
     TransitionSpec,
     deformation,
     gesture_motion,
     loop_blend,
+    loop_blend_seconds,
     skip_headroom,
     smoothstep,
     squash_scale,
@@ -48,7 +50,17 @@ FACE_MARKS = {
     "worried": ("sweat", (0.89,), 0.24, 28),
     "doze": ("snot", (0.54,), 0.40, 27),
 }
-GESTURE_HEADROOM = {"listen": 9, "proud": 20, "surprised": 34}
+GESTURE_HEADROOM = {
+    "listen": 9,
+    "proud": 20,
+    "surprised": 34,
+    "fetch": 16,
+    "zoomies": 16,
+    "chew_cable": 5,
+    "chew_slipper": 5,
+    "rummage": 5,
+    "sneak_snack": 5,
+}
 
 
 class PetAnimationMixin:
@@ -60,6 +72,7 @@ class PetAnimationMixin:
         self.run_original = self._sources["run"]
         self._sprite_scale: int | None = None
         self._pose_transition: PoseTransition | None = None
+        self._loop_delay = 0.0
         self.particles = ParticleSystem()
         self.emotion: EmotionMark | None = None
         self._squash: tuple[float, float, float, str] | None = None
@@ -96,6 +109,10 @@ class PetAnimationMixin:
         self.pose_families = self.sprites.families
         self.walk_gait = self.sprites.walk
         self.run_gait = self.sprites.run
+        self._gait_heights = {
+            name: max(self.pose_bounds[f.cacheKey()].height() for f in gait.frames)
+            for name, gait in (("run", self.run_gait), ("walk", self.walk_gait))
+        }
         self.walk_a_pixmap = self.walk_gait.frame_at(0)
         self.walk_b_pixmap = self.walk_gait.frame_at(0.5)
         # Keep named sprite handles for existing pose, geometry and preview clients.
@@ -114,7 +131,7 @@ class PetAnimationMixin:
             if not frame.isNull():
                 return frame
         now = time.monotonic() if now is None else now
-        return self.sprites.pose(self.state, now - self.state_since)
+        return self.sprites.pose(self.state, max(0.0, now - self.state_since - self._loop_delay))
 
     def _walk_phase(self) -> float:
         # Advance feet with actual travel, so a stopped pet cannot step in place.
@@ -148,17 +165,18 @@ class PetAnimationMixin:
             mask = mask.united(QRegion(self._bubble_rect().toRect()))
         self.setMask(mask)
 
-    def _transition_source(self, now: float) -> tuple[QPixmap, BodyMotion, bool]:
+    def _transition_source(self, now: float) -> PoseSource:
         motion = self._body_motion(now)
         transition = self._pose_transition
         interrupted = transition is not None and transition.progress(now) < 1
         current = self._active_pixmap(now)
+        speech_height = self._caption_height(now)
         if interrupted or len(self._loop_layers(current, now)) > 1:
             snapshot = self._pose_snapshot(now)
             if not interrupted and self.state == "drag":
                 self.pose_families[snapshot.cacheKey()] = "air"
-            return snapshot, motion, True
-        return current, motion, False
+            return PoseSource(snapshot, motion, True, speech_height)
+        return PoseSource(current, motion, False, speech_height)
 
     def _clear_pose_transition(self) -> None:
         transition = self._pose_transition
@@ -168,33 +186,35 @@ class PetAnimationMixin:
         self._pose_transition = None
 
     def _turn_in_sleep(self, pose: str, now: float) -> None:
-        previous, motion, interrupted = self._transition_source(now)
+        source = self._transition_source(now)
         names = turn_frames(self.sleep_pose, pose)
         self.sleep_pose = pose
-        if interrupted or self._active_pixmap(now) is previous:
-            self._begin_pose_transition(previous, motion, snapshot=interrupted, started=now)
+        if source.snapshot or self._active_pixmap(now) is source.sprite:
+            self._begin_pose_transition(source, now)
             return
         self._clear_pose_transition()
         frames = tuple(frame for name in names if not (frame := self.sprites.frames[name]).isNull())
         self._pose_transition = PoseTransition(
-            previous, now, 0.40 + 0.23 * len(frames), "turn", motion, turn_frames=frames
+            source.sprite,
+            now,
+            0.40 + 0.23 * len(frames),
+            "turn",
+            source.motion,
+            turn_frames=frames,
+            speech_height=source.speech_height,
         )
         self._update_mask()
 
-    def _begin_pose_transition(
-        self,
-        previous: QPixmap,
-        previous_motion: BodyMotion | None = None,
-        *,
-        snapshot: bool = False,
-        started: float | None = None,
-    ) -> None:
-        started = time.monotonic() if started is None else started
+    def _begin_pose_transition(self, source: PoseSource, started: float) -> None:
+        previous, previous_motion, snapshot, speech_height = source
         self._clear_pose_transition()
+        self._loop_delay = 0.0
         current = self._active_pixmap(started)
+        previous_family = self.pose_families.get(previous.cacheKey())
+        current_family = self.pose_families.get(current.cacheKey())
         spec = transition_spec(
-            self.pose_families.get(previous.cacheKey()),
-            self.pose_families.get(current.cacheKey()),
+            previous_family,
+            current_family,
             state=self.state,
             snapshot=snapshot,
             same_sprite=previous.cacheKey() == current.cacheKey(),
@@ -212,8 +232,39 @@ class PetAnimationMixin:
                 # Both strides can be the same cached frame. Preserve a distinct
                 # handle for the outgoing direction until the pivot ends.
                 previous = QPixmap(previous)
+        frames = ()
+        if not snapshot and not self.wake_pixmap.isNull():
+            # Keep the open-eyed pose out of sleep rolls and immediate pickups.
+            if current_family in {"sit", "stand", "side_sit"} and any(
+                previous is self.sprites.frames[p.sprite] for p in SLEEP_POSES.values()
+            ):
+                frames = (self.wake_pixmap,)
+                if previous is self.sleep_belly_pixmap and not self.sleep_turn_pixmap.isNull():
+                    frames = (self.sleep_turn_pixmap, *frames)
+                if via is not None:
+                    frames += (via,)
+            elif self.state == "sleep" and previous_family in {"sit", "stand", "side_sit"}:
+                # A direct sleep command skips the usual yawn and lie sequence.
+                frames = (via, self.wake_pixmap) if via is not None else (self.wake_pixmap,)
+        if frames:
+            # Leave time for the scheduled belly roll at 400 ms.
+            step = 0.13 if self.state == "sleep" else 0.14
+            spec = TransitionSpec("turn", step * (len(frames) + 1))
+        loop = POSES[self.state].loop
+        if loop and spec.style != "motion":
+            # Don't switch to a second pose underneath an incoming blend.
+            first_blend = loop.period - loop_blend_seconds(loop.period)
+            self._loop_delay = max(0.0, spec.duration - first_blend)
         self._pose_transition = PoseTransition(
-            previous, started, spec.duration, spec.style, previous_motion, snapshot, via
+            previous,
+            started,
+            spec.duration,
+            spec.style,
+            previous_motion,
+            snapshot,
+            via,
+            turn_frames=frames,
+            speech_height=speech_height,
         )
         if snapshot:
             self.pose_bounds[previous.cacheKey()] = QRegion(previous.mask()).boundingRect()
@@ -239,7 +290,7 @@ class PetAnimationMixin:
         if pose.loop is None:
             return (PoseLayer(current),)
         pair = self.sprites.frames[pose.sprite], self.sprites.frames[pose.loop.alternate]
-        blend = loop_blend(now - self.state_since, pose.loop.period)
+        blend = loop_blend(now - self.state_since - self._loop_delay, pose.loop.period)
         if blend <= 0 or pair[0].isNull() or pair[1].isNull():
             return (PoseLayer(current),)
         next_pose = pair[1] if current.cacheKey() == pair[0].cacheKey() else pair[0]
@@ -452,25 +503,45 @@ class PetAnimationMixin:
             return 0.05 <= x <= 0.95 and 0 <= y <= 0.57
         return family != "back" and 0 <= x <= 0.52 and 0 <= y <= (0.86 if family == "lie" else 0.52)
 
-    def _bubble_rect(self, now: float | None = None) -> QRectF:
-        now = time.monotonic() if now is None else now
+    def _speech_height(self, frame: QPixmap) -> int:
+        key = frame.cacheKey()
+        family = self.pose_families.get(key)
+        if family in self._gait_heights:
+            return self._gait_heights[family]
+        return self.pose_bounds[key].height()
+
+    def _caption_height(self, now: float) -> float:
         ratio = self.settings.scale / 100
-        width = max(150, round(270 * ratio))
-        height = max(42, round(52 * ratio))
         # Generated poses have different transparent margins and visible
         # heights. Keep the bubble near the visible ears, not the PNG canvas.
         pixmap = self._active_pixmap(now)
-        visible_height = self.pose_bounds[pixmap.cacheKey()].height()
-        transition = self._pose_transition
-        if transition is not None:
-            previous = self.pose_bounds[transition.previous.cacheKey()].height()
-            visible_height = transition.height_at(now, previous, visible_height)
+        visible_height = self._speech_height(pixmap)
+        pose = POSES[self.state]
+        if pose.loop is not None:
+            # Reserve the taller pose so each tug doesn't move the whole caption.
+            for name in (pose.sprite, pose.loop.alternate):
+                frame = self.sprites.frames[name]
+                if not frame.isNull():
+                    visible_height = max(visible_height, self._speech_height(frame))
         if self.state in {"lie", "sleep"}:
             visible_height *= 1.01  # Leave room for the breathing animation.
         if self.state == "skip":
             visible_height += skip_headroom(now - self.state_since) * ratio
         else:
             visible_height += GESTURE_HEADROOM.get(self.state, 0) * ratio
+        transition = self._pose_transition
+        if transition is not None and transition.speech_height is not None:
+            between = transition.turn_frames or ((transition.via,) if transition.via else ())
+            peak = max((self._speech_height(frame) for frame in between), default=0)
+            return transition.height_at(now, transition.speech_height, visible_height, peak)
+        return visible_height
+
+    def _bubble_rect(self, now: float | None = None) -> QRectF:
+        now = time.monotonic() if now is None else now
+        ratio = self.settings.scale / 100
+        width = max(150, round(270 * ratio))
+        height = max(42, round(52 * ratio))
+        visible_height = self._caption_height(now)
         pet_top = self.normal_height - self.floor_padding - visible_height
         gap = 10 + max(6, round(8 * ratio))  # Tail plus a small gap above the ears.
         top = max(2, pet_top - gap - height)
@@ -573,12 +644,12 @@ class PetAnimationMixin:
         if self.settings.effects and self._has_face_mark():
             ratio = self.settings.scale / 100
             sprite = self._active_pixmap(now)
+            if self._pose_transition and self._pose_transition.style != "motion":
+                # Face marks belong to the final nose, cheeks or ears.
+                ratio *= smoothstep((self._pose_transition.progress(now) - 0.74) / 0.26)
+                if ratio < 0.1:
+                    return
             if self.state == "sleep":
-                # A fresh bubble grows at the new nose once the dog has settled.
-                if self._pose_transition and self._pose_transition.style != "motion":
-                    ratio *= smoothstep((self._pose_transition.progress(now) - 0.74) / 0.26)
-                    if ratio < 0.1:
-                        return
                 pose = "prone" if sprite is self.sleep_pixmap else self.sleep_pose
                 x, y = SLEEP_POSES[pose].nose
                 xs, size = (x,), 28
@@ -610,7 +681,7 @@ class PetAnimationMixin:
         # Align the head during weight transfer. The rear paws move further
         # than the shoulders as the dog gets up from a front-facing sit.
         shifts = (0.0, 0.0)
-        if transition and transition.style == "bridge":
+        if transition and transition.style in {"bridge", "turn"}:
             first, second = layers
             distance = self._head_offset(second.sprite, transition) - self._head_offset(
                 first.sprite, transition
@@ -647,6 +718,10 @@ class PetAnimationMixin:
 
     def _head_offset(self, layer: QPixmap, transition: PoseTransition) -> float:
         family = self.pose_families.get(layer.cacheKey())
+        if family == "lie":
+            for pose in SLEEP_POSES.values():
+                if layer is self.sprites.frames[pose.sprite]:
+                    return self.pose_bounds[layer.cacheKey()].width() * (pose.nose[0] - 0.5)
         fraction = {
             "side_sit": -0.25,
             "stand": -0.29,
@@ -681,6 +756,16 @@ class PetAnimationMixin:
         scaled_x = facing * abs(motion.x_scale) * width_scale
         scaled_y = motion.y_scale * height_scale
         center_x, center_y = self._pose_center(layer, scaled_x, scaled_y)
+        if shift:
+            # Keep the rotated fur and props inside the transparent window.
+            bounds = self.pose_bounds[layer.cacheKey()]
+            width = bounds.width() * abs(scaled_x)
+            height = bounds.height() * abs(scaled_y)
+            allowance = (
+                self.width() - width - height * abs(math.sin(math.radians(motion.tilt)))
+            ) / 2
+            limit = max(0.0, allowance - 7)
+            shift = max(-limit, min(limit, shift))
         painter.save()
         painter.setOpacity(opacity)
         if self.perch is not None:

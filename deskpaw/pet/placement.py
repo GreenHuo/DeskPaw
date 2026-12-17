@@ -140,7 +140,6 @@ class PetPlacementMixin:
         if self.state == "zoomies":
             self._set_state("idle")
         self._cancel_game()
-        self.roam_until = 0
         self.drop_from_y = None
         self.dragging = False
         self.press_global = None
@@ -151,6 +150,8 @@ class PetPlacementMixin:
 
     def hide_pet(self) -> None:
         self._stop_movement()
+        # Pause and lock let _interact capture the walking frame before it clears roaming.
+        self.roam_until = 0
         self._save_position()
         self._hidden = True
         self.tick_timer.stop()
