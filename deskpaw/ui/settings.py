@@ -31,6 +31,7 @@ from deskpaw.config import (
     save_api_key,
     save_mcp_token,
 )
+from deskpaw.config.settings import MAX_REST_MINUTES
 from deskpaw.ui.theme import STYLE, card, label
 
 from .mcp_settings import MCPDraft, MCPServerPage
@@ -101,10 +102,12 @@ class SettingsDialog(QDialog):
         appearance_layout.addLayout(scale_row)
         self.roam = QCheckBox("允许在桌面散步")
         self.roam.setChecked(self.settings.roam)
-        self.effects = QCheckBox("显示表情和粒子特效")
+        self.effects = QCheckBox("显示表情、粒子和魔法特效")
         self.effects.setChecked(self.settings.effects)
-        appearance_layout.addWidget(self.roam)
-        appearance_layout.addWidget(self.effects)
+        options = QHBoxLayout()
+        options.addWidget(self.roam)
+        options.addWidget(self.effects)
+        appearance_layout.addLayout(options)
         pet_layout.addWidget(appearance)
         habits, habits_layout = card()
         habits_layout.addWidget(label("陪伴习惯", "SectionTitle"))
@@ -119,7 +122,21 @@ class SettingsDialog(QDialog):
         idle_row.addWidget(label("多久没互动后睡觉", "SectionTitle"), 1)
         idle_row.addWidget(self.idle)
         habits_layout.addLayout(idle_row)
-        habits_layout.addWidget(label("心情、饱食度和亲密度会自动保存，下次见面继续陪你。"))
+        rest_row = QHBoxLayout()
+        self.rest_reminders = QCheckBox("提醒我休息")
+        self.rest_reminders.setChecked(self.settings.rest_reminders)
+        self.rest_minutes = QSpinBox()
+        self.rest_minutes.setRange(1, MAX_REST_MINUTES)
+        self.rest_minutes.setSuffix(" 分钟")
+        self.rest_minutes.setAccessibleName("休息提醒间隔")
+        self.rest_minutes.setValue(self.settings.rest_minutes)
+        self.rest_minutes.setEnabled(self.settings.rest_reminders)
+        self.rest_reminders.toggled.connect(self.rest_minutes.setEnabled)
+        rest_row.addWidget(self.rest_reminders, 1)
+        rest_row.addWidget(label("每隔"))
+        rest_row.addWidget(self.rest_minutes)
+        habits_layout.addLayout(rest_row)
+        habits_layout.addWidget(label("休息提醒独立于主动说话。隐藏或暂停时会推迟提醒。", "Muted"))
         pet_layout.addWidget(habits)
         pet_layout.addStretch()
         return pet_page
@@ -282,6 +299,8 @@ class SettingsDialog(QDialog):
                 ambient_chatter=self.ambient.isChecked(),
                 effects=self.effects.isChecked(),
                 idle_seconds=self.idle.value(),
+                rest_reminders=self.rest_reminders.isChecked(),
+                rest_minutes=self.rest_minutes.value(),
                 pet_name=self.pet_name.text().strip(),
                 owner_name=self.owner_name.text().strip(),
                 personality=self.personality.toPlainText().strip(),

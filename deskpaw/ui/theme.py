@@ -9,6 +9,7 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout
 
+from deskpaw.core.emotions import EMOTION_NAMES
 from deskpaw.core.resources import asset_path
 
 STYLE = """
@@ -19,20 +20,9 @@ QLabel#Title { font-size: 22px; font-weight: 600; }
 QLabel#SectionTitle { font-size: 14px; font-weight: 600; }
 QLabel#Muted { color: #726b63; font-size: 12px; }
 QLabel#Badge { color: #9b623c; background: #f7e8d7; border-radius: 10px; padding: 4px 10px; font-size: 11px; }
-QLabel#Brand { font-size: 19px; font-weight: 700; }
-QLabel#Presence { background: #e4f0dc; color: #3e6745; font-size: 11px; border-radius: 10px; padding: 3px 9px; }
-QLabel#Metric, QLabel#GameName { font-size: 13px; font-weight: 500; }
-QLabel#MetricValue { color: #76513a; font-size: 12px; font-weight: 600; }
-QFrame#Profile { border-radius: 19px; background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ffecd5, stop:1 #f9d7b4); }
-QFrame#Profile QProgressBar { background: #fff9f1; }
-QFrame#Profile QProgressBar::chunk { background: #d76b34; border-radius: 3px; }
-QFrame#Profile QProgressBar#Satiety::chunk { background: #6587ab; }
-QFrame#Profile QProgressBar#Closeness::chunk { background: #658d74; }
 QFrame#Composer { background: white; border: 1px solid #e2d8cd; border-radius: 16px; }
 QFrame#Composer QPlainTextEdit { border: none; padding: 4px 6px; }
 QFrame#Divider { background: #e9e2d9; }
-QPushButton#StopGame { background: transparent; color: #a44924; border: none; padding: 0 3px; }
-QPushButton#StopGame:hover { color: #782e13; }
 QFrame#EmotionBadge { background: #f7e8d7; border: none; border-radius: 9px; }
 QFrame#EmotionBadge QLabel { color: #9b623c; font-size: 11px; }
 QFrame#Card { background: #ffffff; border: 1px solid #e9e4db; border-radius: 14px; }
@@ -45,8 +35,6 @@ QPushButton#Primary:hover { background: #a4481f; border-color: #a4481f; }
 QPushButton#Primary:disabled { background: #d9b79d; border-color: #d9b79d; color: #fff8f2; }
 QPushButton#Quiet { background: transparent; border-color: transparent; color: #726b63; }
 QPushButton#Quiet:hover { background: #ece7de; color: #33271f; }
-QPushButton#GameTile { text-align: left; padding: 0; background: #fff; border-radius: 12px; }
-QPushButton#GameTile:hover { background: #fff6eb; }
 QPushButton#Chip { padding: 6px 11px; font-size: 12px; background: #f0ece4; border: none; border-radius: 12px; }
 QPushButton#Chip:hover { background: #f5e3ce; }
 QLineEdit, QPlainTextEdit, QSpinBox { background: #ffffff; border: 1px solid #e4ded3; border-radius: 9px; padding: 9px 11px; selection-background-color: #eed0ad; color: #33271f; }
@@ -87,6 +75,40 @@ if sys.platform == "win32":
     STYLE = STYLE.replace("'PingFang SC'", "'Microsoft YaHei UI', 'Segoe UI'")
 
 
+PANEL_STYLE = (
+    STYLE
+    + """
+QDialog#PetPanel { background: #fffefa; }
+QLabel#Presence { color: #615a4e; font-size: 13px; }
+QPushButton#Header { padding: 0 10px; background: rgba(255,255,255,165); border: 1px solid transparent; border-radius: 15px; }
+QPushButton#Header:hover, QPushButton#Header:focus { background: white; border-color: #dfc9ad; }
+QLabel#Metric, QPushButton#Metric { font-weight: 500; font-size: 13px; }
+QPushButton#Metric { padding: 0px; border: none; background: transparent; text-align: left; }
+QPushButton#Metric:hover, QPushButton#Metric:focus { color: #ac4720; text-decoration: underline; }
+QLabel#MetricValue { color: #68574b; font-size: 13px; font-weight: 600; }
+QProgressBar { background: #f0ede6; }
+QProgressBar::chunk { background: #e29751; }
+QProgressBar#Satiety::chunk { background: #70a286; }
+QProgressBar#Closeness::chunk { background: #d98279; }
+QTabBar#Activities::tab {
+    background: transparent; padding: 8px 0 9px; margin: 0;
+    border-radius: 0; border-bottom: 2px solid #f3efe9; color: #746a61; font-weight: 500;
+}
+QTabBar#Activities::tab:hover { color: #98421f; background: #fff9f2; }
+QTabBar#Activities::tab:selected { color: #ab491f; border-bottom-color: #ba5629; font-weight: 600; }
+QToolButton#Shortcut {
+    padding: 0; background: transparent; border: 1px solid transparent; border-radius: 12px;
+}
+QToolButton#Shortcut:hover { background: #faf5ed; }
+QToolButton#Shortcut:pressed { background: #f1e7db; }
+QToolButton#Shortcut:focus { border-color: #d3af89; }
+QToolButton#Shortcut:disabled { color: #9f978d; }
+QToolButton#Shortcut::menu-button { width: 22px; border: none; }
+QToolButton#Shortcut::menu-button:hover { background: #f3e7d9; border-radius: 9px; }
+"""
+)
+
+
 @lru_cache(maxsize=64)
 def icon(name: str, color: str = "#9b623c", size: int = 22) -> QIcon:
     pixmap = QPixmap(size * 2, size * 2)
@@ -103,18 +125,75 @@ def icon(name: str, color: str = "#9b623c", size: int = 22) -> QIcon:
 
         p.drawLine(QLineF(a, b, c, d))
 
-    if name in ("happy", "curious", "sleepy", "excited", "neutral"):
+    if name == "levitate":
+        star = QPainterPath()
+        star.moveTo(12, 2)
+        for a, b, x, y in ((13, 8, 20, 10), (13, 11, 12, 18), (11, 11, 4, 10), (11, 8, 12, 2)):
+            star.quadTo(a, b, x, y)
+        p.drawPath(star)
+        p.drawArc(QRectF(2, 14, 20, 8), 150 * 16, 240 * 16)
+        line(19, 2, 19, 6)
+        line(17, 4, 21, 4)
+    elif name == "meteor":
+        line(3, 11, 11, 3)
+        line(3, 18, 6, 15)
+        line(15, 4, 17, 2)
+        path = QPainterPath()
+        path.moveTo(15, 8)
+        for x, y in (
+            (17, 12),
+            (22, 13),
+            (18.5, 16.5),
+            (19, 21),
+            (15, 19),
+            (11, 21),
+            (11.5, 16.5),
+            (8, 13),
+            (13, 12),
+        ):
+            path.lineTo(x, y)
+        path.closeSubpath()
+        p.drawPath(path)
+    elif name == "bloom":
+        p.translate(12, 12)
+        for _ in range(5):
+            p.drawEllipse(QRectF(-3.4, -10, 6.8, 7.5))
+            p.rotate(72)
+        p.drawEllipse(QRectF(-2.6, -2.6, 5.2, 5.2))
+    elif name in EMOTION_NAMES:
         p.drawEllipse(QRectF(2, 2, 20, 20))
-        if name == "sleepy":
+        if name == "affectionate":
+            heart = QPainterPath()
+            heart.moveTo(12, 18)
+            heart.cubicTo(-1, 9, 9, 5, 12, 10)
+            heart.cubicTo(15, 5, 25, 9, 12, 18)
+            p.drawPath(heart)
+        elif name in ("proud", "shy"):
+            for x in (6, 14):
+                p.drawArc(QRectF(x, 8, 4, 4), 0, 180 * 16)
+            p.drawArc(QRectF(8, 11, 8, 6), 200 * 16, 140 * 16)
+            if name == "shy":
+                line(5, 14, 7, 13)
+                line(17, 14, 19, 13)
+        elif name == "sleepy":
             line(6, 10, 9, 10)
             line(15, 10, 18, 10)
             line(9, 16, 15, 16)
         else:
             line(7, 9, 7, 10)
             line(17, 9, 17, 10)
-            if name == "curious":
-                line(6, 6, 9, 5)
-                p.drawEllipse(QRectF(10, 14, 4, 4))
+            if name in ("curious", "surprised"):
+                if name == "curious":
+                    line(6, 6, 9, 5)
+                radius = 3 if name == "surprised" else 2
+                p.drawEllipse(QRectF(12 - radius, 16 - radius, 2 * radius, 2 * radius))
+            elif name in ("worried", "sad"):
+                p.drawArc(QRectF(8, 15, 8, 6), 0, 180 * 16)
+                if name == "worried":
+                    line(6, 7, 10, 5)
+                    line(14, 5, 18, 7)
+                else:
+                    line(17, 13, 17, 16)
             elif name == "neutral":
                 line(9, 16, 15, 16)
             else:

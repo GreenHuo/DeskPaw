@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import NamedTuple
 
 from PySide6.QtCore import QRect, QSize, Qt
-from PySide6.QtGui import QPixmap, QRegion
+from PySide6.QtGui import QBitmap, QPixmap, QRegion
 
 from deskpaw.core.resources import asset_path
 
@@ -24,6 +24,18 @@ SPRITES = {
     "run": Sprite("corgi-run-facing.png", "run", True),
     "peek": Sprite("corgi-peek.png", "peek", True),
     "sleep": Sprite("corgi-sleep.png", "lie"),
+    "sleep_curl": Sprite("corgi-sleep-curl.png", "lie"),
+    "sleep_flat": Sprite("corgi-sleep-flat.png", "lie"),
+    "sleep_turn": Sprite("corgi-sleep-turn.png", "lie"),
+    "sleep_belly": Sprite("corgi-sleep-belly.png", "lie"),
+    "slipper": Sprite("corgi-chew-slipper.png", "lie"),
+    "slipper_tug": Sprite("corgi-chew-slipper-tug.png", "lie"),
+    "cable": Sprite("corgi-chew-cable.png", "lie"),
+    "cable_tug": Sprite("corgi-chew-cable-tug.png", "lie"),
+    "bin": Sprite("corgi-bin.png", "stand"),
+    "bin_prize": Sprite("corgi-bin-prize.png", "stand"),
+    "snack": Sprite("corgi-snack.png", "stand"),
+    "snack_prize": Sprite("corgi-snack-prize.png", "stand"),
     "back": Sprite("corgi-back.png", "back"),
     "lift": Sprite("corgi-lift.png", "air"),
     "lift_b": Sprite("corgi-lift-b.png", "air"),
@@ -45,6 +57,10 @@ def load_sprites() -> dict[str, QPixmap]:
         image = QPixmap(str(path))
         if image.isNull() and spec.required:
             raise FileNotFoundError(f"找不到宠物素材：{path}")
+        # Only the gait rig needs original pixel coordinates. Keep two samples
+        # per displayed pixel at the maximum scale for the other static frames.
+        if not spec.required and image.width() > 768:
+            image = image.scaledToWidth(768, Qt.TransformationMode.SmoothTransformation)
         sources[name] = image
     return sources
 
@@ -62,7 +78,11 @@ class ScaledSprites:
         peek_size = QSize(round(210 * ratio), round(210 * ratio))
         for name, source in sources.items():
             if name not in {"pet", "run"}:
-                self.frames[name] = self._scale(source, peek_size if name == "peek" else size)
+                box = peek_size if name == "peek" else size
+                if name == "sleep_curl":
+                    # The tucked dog occupies less floor space at the same head size.
+                    box = QSize(round(size.width() * 0.77), size.height())
+                self.frames[name] = self._scale(source, box)
         for name, frame in self.frames.items():
             if not frame.isNull():
                 self._register(frame, SPRITES[name].family)
@@ -82,7 +102,14 @@ class ScaledSprites:
 
     def _register(self, frame: QPixmap, family: str) -> None:
         key = frame.cacheKey()
-        self.bounds[key] = QRegion(frame.mask()).boundingRect()
+        if family in {"lie", "stand"}:
+            # Ignore stray translucent pixels below the fur when planting paws.
+            mask = QBitmap.fromImage(
+                frame.toImage().createAlphaMask(Qt.ImageConversionFlag.ThresholdAlphaDither)
+            )
+        else:
+            mask = frame.mask()
+        self.bounds[key] = QRegion(mask).boundingRect()
         self.families[key] = family
 
     def pose(self, state: str, elapsed: float) -> QPixmap:

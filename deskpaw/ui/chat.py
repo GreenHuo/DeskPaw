@@ -27,6 +27,7 @@ from deskpaw.config import (
     get_api_key,
 )
 from deskpaw.core.bond import Bond
+from deskpaw.core.emotions import EMOTION_NAMES
 from deskpaw.knowledge import KnowledgeService
 from deskpaw.services.ai import ChatResponse
 from deskpaw.ui.theme import STYLE, avatar, card, icon, label
@@ -67,21 +68,17 @@ class MessageRow(QWidget):
         heading.addWidget(self.name)
         heading.addStretch()
         if emotion:
+            if emotion not in EMOTION_NAMES:
+                emotion = "neutral"
             badge = QFrame()
             badge.setObjectName("EmotionBadge")
             badge_row = QHBoxLayout(badge)
             badge_row.setContentsMargins(7, 3, 7, 3)
             badge_row.setSpacing(4)
             face = QLabel()
-            expression = {
-                "开心": "happy",
-                "好奇": "curious",
-                "困困": "sleepy",
-                "兴奋": "excited",
-            }.get(emotion, "neutral")
-            face.setPixmap(icon(expression).pixmap(QSize(14, 14)))
+            face.setPixmap(icon(emotion).pixmap(QSize(14, 14)))
             badge_row.addWidget(face)
-            badge_row.addWidget(label(emotion))
+            badge_row.addWidget(label(EMOTION_NAMES[emotion]))
             heading.addWidget(badge)
         body_layout.addLayout(heading)
         self.body = QLabel(content)
@@ -379,14 +376,7 @@ class ChatDialog(QDialog):
 
     def _answered(self, response: ChatResponse) -> None:
         self.history.append({"role": "assistant", "content": response.reply})
-        expression = {
-            "happy": "开心",
-            "curious": "好奇",
-            "sleepy": "困困",
-            "excited": "兴奋",
-            "neutral": "陪着你",
-        }[response.emotion]
-        self._append(self.settings.pet_name, response.reply, "", expression, role="assistant")
+        self._append(self.settings.pet_name, response.reply, "", response.emotion, role="assistant")
         self.answer_ready.emit(response)
         self._refresh_bond()
         self.status.setText("准备好听你说话")

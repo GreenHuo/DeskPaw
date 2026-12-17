@@ -10,8 +10,10 @@ from .constants import (
     BOUNCE_LANDING,
     BOUNCE_TAKEOFF,
     MOOD_GESTURES,
+    POSES,
     SKIP_AIR_TIME,
     SKIP_ARCS,
+    SPELLS,
     TIMED_TRANSITIONS,
 )
 
@@ -46,7 +48,10 @@ def transition_spec(
     if same_sprite and not snapshot:
         if previous_motion is None or previous_motion.is_close(target_motion):
             return None
-        if state != "fetch" or previous_motion.x_scale * target_motion.x_scale >= 0:
+        if (
+            state not in {"fetch", "zoomies"}
+            or previous_motion.x_scale * target_motion.x_scale >= 0
+        ):
             return TransitionSpec("motion", 0.16)
     if snapshot and source is None:
         return TransitionSpec("fade", 0.12)
@@ -63,9 +68,10 @@ def transition_spec(
 
 
 def loop_blend(elapsed: float, period: float) -> float:
-    """Hold the current frame for 55% of a loop step, then ease into the next."""
+    """Cap longer blends to keep two different muzzle positions from lingering."""
     fraction = (max(0.0, elapsed) / period) % 1.0
-    return smoothstep((fraction - 0.55) / 0.45)
+    blend = min(0.45, 0.11 / period)
+    return smoothstep(1 - (1 - fraction) / blend)
 
 
 @dataclass(frozen=True)
@@ -77,6 +83,7 @@ class PoseTransition:
     motion: BodyMotion | None = None
     snapshot: bool = False
     via: QPixmap | None = None
+    turn_frames: tuple[QPixmap, ...] = ()
 
     def progress(self, now: float) -> float:
         return max(0.0, min(1.0, (now - self.started) / self.duration))
@@ -96,9 +103,25 @@ class PoseTransition:
             amount = smoothstep(progress / 0.35)
         return previous + (current - previous) * amount
 
-    def layers(self, current: QPixmap, sleeping: QPixmap, progress: float) -> tuple[PoseLayer, ...]:
+    def layers(
+        self, current: QPixmap, sleeping: QPixmap | None, progress: float
+    ) -> tuple[PoseLayer, ...]:
         """Return sprite, width, height and opacity for each visible pose."""
         previous = self.previous
+        if self.style == "turn":
+            # The shoulders sink, then rise as the dog rolls over. Keep the
+            # bottom planted and use actual lifted-paw frames for the turn.
+            frames = (previous, *self.turn_frames, current)
+            step = progress * (len(frames) - 1)
+            index = min(int(step), len(frames) - 2)
+            blend = smoothstep((step - index - 0.29) / 0.42)
+            dip = math.sin(math.pi * progress) ** 2 * math.cos(2 * math.pi * progress)
+            width, height = 1 + 0.025 * dip, 1 - 0.05 * dip
+            return tuple(
+                PoseLayer(frame, width, height, weight)
+                for frame, weight in ((frames[index], 1 - blend), (frames[index + 1], blend))
+                if weight > 0
+            )
         if self.style == "fade":
             blend = smoothstep(progress)
             return (PoseLayer(previous, opacity=1.0 - blend), PoseLayer(current, opacity=blend))
@@ -202,6 +225,8 @@ def stride_motion(
 
 def gesture_motion(state: str, now: float, elapsed: float, scale: int) -> BodyMotion:
     """Sample ongoing motion by clock time and one-shot gestures by time since entry."""
+    if state in SPELLS:
+        return spell_motion(state, elapsed / TIMED_TRANSITIONS[state][0], scale / 100)
     if state in MOOD_GESTURES:
         return mood_motion(state, elapsed, scale / 100)
     if state == "idle":
@@ -210,6 +235,11 @@ def gesture_motion(state: str, now: float, elapsed: float, scale: int) -> BodyMo
         return BodyMotion(1.5 * math.sin(elapsed * 2.8))
     if state == "idle_scratch":
         return BodyMotion(1.5 * math.sin(now * 11))
+    if state in {"chew_slipper", "chew_cable", "rummage", "sneak_snack"}:
+        period = POSES[state].loop.period
+        # Press down before gripping, pull against the planted toes, then release.
+        bite = math.cos(math.pi * (elapsed / period - 0.28))
+        return BodyMotion(-1.4 * bite, y_scale=1 - 0.03 * bite)
     if state == "drop":
         return BodyMotion(y_scale=1.06)
     if state == "dizzy":
@@ -241,6 +271,39 @@ def gesture_motion(state: str, now: float, elapsed: float, scale: int) -> BodyMo
     return BodyMotion()
 
 
+def spell_motion(state: str, phase: float, ratio: float) -> BodyMotion:
+    """Charge, release, then settle on the ground before the spell ends."""
+    t = min(1.0, max(0.0, phase))
+    weight = math.sin(math.pi * t) ** 2
+    if state == "levitate":
+        rise = smoothstep((t - 0.14) / 0.20) * smoothstep((0.88 - t) / 0.20)
+        # A short compression just before rising and a smaller one on landing.
+        squash = 0.085 * _pulse(t, 0.01, 0.12, 0.23) + 0.055 * _pulse(t, 0.80, 0.89, 0.98)
+        height = (53 + 6 * math.sin(5 * math.pi * t)) * rise
+        return BodyMotion(
+            3.5 * math.sin(4 * math.pi * t) * rise, -height * ratio, 1 + squash / 2, 1 - squash
+        )
+    if state == "meteor":
+        # Look up at the first star, follow it across, then nod on the last twinkle.
+        track = smoothstep(t / 0.22) * smoothstep((0.9 - t) / 0.3)
+        nod = _pulse(t, 0.71, 0.84, 0.97)
+        return BodyMotion(
+            (-7 + 12 * smoothstep((t - 0.34) / 0.36)) * track,
+            -4 * weight * ratio,
+            1,
+            1 + 0.035 * track - 0.065 * nod,
+        )
+    # The raised paw circles back, then sweeps down as the first buds open.
+    draw = _pulse(t, 0.05, 0.23, 0.35)
+    tap = _pulse(t, 0.24, 0.36, 0.48)
+    return BodyMotion(
+        5 * draw - 4 * tap + 1.8 * weight * math.sin(6 * math.pi * t),
+        -3 * ratio * draw,
+        1 + 0.03 * tap,
+        1 + 0.025 * draw - 0.06 * tap,
+    )
+
+
 def deformation(name: str | None, elapsed: float) -> tuple[float, float]:
     """State-specific stretch, independent of any overlapping landing impulse."""
     if name == "bounce":
@@ -258,6 +321,13 @@ def squash_scale(progress: float, strength: float, axis: str) -> tuple[float, fl
     progress = max(0.0, min(1.0, progress))
     wave = strength * (1 - progress) ** 2 * math.cos(2 * math.pi * progress)
     return (1 + wave, 1 - wave * 0.5) if axis == "x" else (1 + wave * 0.5, 1 - wave)
+
+
+def _pulse(phase: float, start: float, peak: float, end: float) -> float:
+    """Rise and fall with zero velocity at each of the three key poses."""
+    if phase <= peak:
+        return smoothstep((phase - start) / (peak - start))
+    return smoothstep((end - phase) / (end - peak))
 
 
 def mood_motion(state: str, elapsed: float, ratio: float) -> BodyMotion:
@@ -290,6 +360,36 @@ def mood_motion(state: str, elapsed: float, ratio: float) -> BodyMotion:
         return BodyMotion(
             3 * math.sin(cycle), x_scale=1 + 0.055 * weight, y_scale=1 - 0.035 * weight
         )
+    if state == "shy":
+        tuck = _pulse(phase, 0, 0.36, 1)
+        return BodyMotion(
+            (6 + 1.3 * math.sin(cycle * 3)) * tuck,
+            x_scale=1 - 0.035 * tuck,
+            y_scale=1 - 0.09 * tuck,
+        )
+    if state == "proud":
+        # Hold the chest high while the crown and sparkles appear.
+        puff = smoothstep(phase / 0.26) * smoothstep((1 - phase) / 0.28)
+        return BodyMotion(-2 * puff, x_scale=1 + 0.04 * puff, y_scale=1 + 0.045 * puff)
+    if state == "surprised":
+        crouch = _pulse(phase, 0, 0.1, 0.18)
+        hop = _pulse(phase, 0.15, 0.3, 0.45)
+        land = _pulse(phase, 0.4, 0.49, 0.64)
+        stretch = 0.035 * hop - 0.09 * crouch - 0.065 * land
+        return BodyMotion(
+            4 * _pulse(phase, 0.5, 0.73, 1), -22 * ratio * hop, 1 - stretch / 2, 1 + stretch
+        )
+    if state == "worried":
+        shiver = math.sin(cycle * 8) * _pulse(phase, 0.18, 0.46, 0.72)
+        return BodyMotion(-5 * weight + 1.6 * shiver, y_scale=1 - 0.05 * weight)
+    if state == "cuddle":
+        # Two gentle reaches with the raised paw, the second a little smaller.
+        reach = _pulse(phase, 0.08, 0.31, 0.55) + 0.8 * _pulse(phase, 0.55, 0.76, 1)
+        return BodyMotion(-6 * reach, x_scale=1 + 0.03 * reach, y_scale=1 - 0.035 * reach)
+    if state == "doze":
+        # Slow nods with a quick recovery before the eyelids open again.
+        nod = 0.65 * _pulse(phase, 0, 0.34, 0.44) + _pulse(phase, 0.44, 0.85, 1)
+        return BodyMotion(5 * nod, x_scale=1 + 0.03 * nod, y_scale=1 - 0.12 * nod)
     return BodyMotion()
 
 

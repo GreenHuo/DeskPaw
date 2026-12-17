@@ -6,13 +6,16 @@ import math
 from dataclasses import dataclass
 from functools import lru_cache
 
-from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QLineF, QRectF, Qt
+from PySide6.QtGui import QColor, QGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 
 COLORS = {
     "tear": "#62a6d7",
     "bowl": "#d87939",
     "heart": "#ed718b",
+    "blush": "#ff7894",
+    "crown": "#ffca45",
+    "sweat": "#60bae7",
     "note": "#8b82ca",
     "anger": "#ed6b55",
     "star": "#ffc64d",
@@ -33,6 +36,24 @@ def symbol_path(kind: str) -> QPainterPath:
         path.moveTo(0, 0.9)
         path.cubicTo(-1.7, -0.05, -0.85, -1.25, 0, -0.48)
         path.cubicTo(0.85, -1.25, 1.7, -0.05, 0, 0.9)
+    elif kind == "blush":
+        path.addEllipse(QRectF(-1, -0.64, 2, 1.28))
+    elif kind == "crown":
+        path.moveTo(-0.74, 0.63)
+        path.lineTo(-0.95, -0.46)
+        path.lineTo(-0.36, -0.06)
+        path.lineTo(0, -0.81)
+        path.lineTo(0.36, -0.06)
+        path.lineTo(0.95, -0.46)
+        path.lineTo(0.74, 0.63)
+        path.quadTo(0, 0.8, -0.74, 0.63)
+        path.closeSubpath()
+    elif kind == "sweat":
+        path.moveTo(-0.66, -0.89)
+        path.cubicTo(-0.67, -0.35, -0.94, 0.5, -0.41, 0.82)
+        path.cubicTo(0.14, 1.12, 0.74, 0.55, 0.37, -0.04)
+        path.closeSubpath()
+        path.addEllipse(QRectF(0.44, -0.74, 0.46, 0.46))
     elif kind == "tear":
         path.moveTo(0, -0.94)
         path.cubicTo(-0.18, -0.45, -0.65, 0.04, -0.65, 0.33)
@@ -121,16 +142,46 @@ def symbol_pixmap(kind: str, pixels: int, dpr: float = 1.0) -> QPixmap:
     painter.translate(pixels / 2, pixels / 2)
     painter.scale(pixels / 2.2, pixels / 2.2)
     color = QColor(COLORS[kind])
-    if kind == "snot":
+    painter.setPen(Qt.PenStyle.NoPen)
+    if kind == "blush":
+        # Map the gradient to the cheek oval so both side and bottom edges fade.
+        flush = QRadialGradient(0.5, 0.5, 0.5)
+        flush.setCoordinateMode(QGradient.CoordinateMode.ObjectMode)
+        flush.setColorAt(0, color)
+        color.setAlpha(0)
+        flush.setColorAt(1, color)
+        painter.setBrush(flush)
+    elif kind == "crown":
+        rim = QPen(QColor("#b96d18"), 0.085)
+        rim.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(rim)
+    elif kind == "sweat":
+        painter.setPen(QPen(QColor("#3379b5"), 0.07))
+    elif kind == "snot":
         color.setAlpha(145)
         painter.setPen(QPen(QColor("#7eb7ca"), 0.065))
     elif kind == "ring":
         painter.setPen(QPen(color, 0.12))
-    else:
-        painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(Qt.BrushStyle.NoBrush if kind == "ring" else color)
+    if kind != "blush":
+        painter.setBrush(Qt.BrushStyle.NoBrush if kind == "ring" else color)
     painter.drawPath(symbol_path(kind))
-    if kind == "snot":
+    if kind == "blush":
+        painter.setPen(
+            QPen(QColor("#b63758"), 0.105, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        )
+        for x in (-0.35, 0.0, 0.35):
+            painter.drawLine(QLineF(x - 0.09, 0.19, x + 0.09, -0.19))
+    elif kind == "crown":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#fff0a9"))
+        painter.drawRoundedRect(QRectF(-0.69, 0.35, 1.38, 0.15), 0.075, 0.075)
+        painter.setBrush(QColor("#e45a47"))
+        painter.drawEllipse(QRectF(-0.16, -0.13, 0.32, 0.36))
+    elif kind == "sweat":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#e6faff"))
+        painter.drawEllipse(QRectF(-0.47, 0.25, 0.33, 0.38))
+    elif kind == "snot":
         highlight = QPainterPath()
         highlight.moveTo(-0.43, -0.15)
         highlight.quadTo(-0.43, -0.55, -0.12, -0.6)

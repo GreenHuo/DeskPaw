@@ -5,7 +5,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
-from deskpaw.pet.effects import EmotionMark, ParticleSystem, symbol_pixmap
+from deskpaw.pet.effects import COLORS, EmotionMark, ParticleSystem, symbol_pixmap
 
 
 class EffectsTests(unittest.TestCase):
@@ -56,26 +56,19 @@ class EffectsTests(unittest.TestCase):
         self.assertFalse(sleeping.alive(1000.3))
 
     def test_all_vector_shapes_cache_at_display_scale(self):
-        for kind in (
-            "tear",
-            "bowl",
-            "heart",
-            "note",
-            "anger",
-            "star",
-            "exclaim",
-            "question",
-            "snot",
-            "sparkle",
-            "dust",
-            "crumb",
-            "ring",
-        ):
+        for kind in COLORS:
             pixmap = symbol_pixmap(kind, 30, 1.5)
             self.assertFalse(pixmap.isNull())
             self.assertEqual(pixmap.width(), 45)
             self.assertEqual(pixmap.deviceIndependentSize().width(), 30)
             self.assertEqual(pixmap.cacheKey(), symbol_pixmap(kind, 30, 1.5).cacheKey())
+
+    def test_new_emotion_marks_remain_visible_at_small_sizes(self):
+        for kind, size in (("blush", 10), ("crown", 15), ("sweat", 12)):
+            with self.subTest(kind=kind):
+                image = symbol_pixmap(kind, size).toImage()
+                self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
+                self.assertGreater(image.pixelColor(size // 2, size // 2).alpha(), 100)
 
 
 if __name__ == "__main__":

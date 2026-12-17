@@ -11,13 +11,24 @@ from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from deskpaw.core.bond import INITIAL_SATIETY
+from deskpaw.core.emotions import EMOTION_NAMES
 from deskpaw.knowledge.models import KnowledgeContext
 
-from .prompts import conversation_messages, last_user_message, system_prompt
+from .prompts import MAGIC_COMMANDS, conversation_messages, last_user_message, system_prompt
 
-ACTIONS = {"sleep", "handshake", "happy", "play", "eat", "none"}
-EMOTIONS = {"happy", "curious", "sleepy", "excited", "neutral"}
+ACTIONS = {"sleep", "handshake", "happy", "play", "eat", "none", *MAGIC_COMMANDS.values()}
+EMOTIONS = frozenset(EMOTION_NAMES)
 MEAL_COMMANDS = {"喂食", "喂你吃饭", "吃饭吧", "来吃饭", "来吃饭吧", "开饭啦", "开饭了"}
+SPELL_REQUESTS = {
+    **MAGIC_COMMANDS,
+    "变个魔法": "levitate",
+    "变个魔法看看": "levitate",
+    "浮起来": "levitate",
+    "下流星雨": "meteor",
+    "来一场流星雨": "meteor",
+    "变朵花": "bloom",
+    "变一朵花": "bloom",
+}
 
 
 @dataclass(frozen=True)
@@ -39,7 +50,10 @@ def requested_action(message: str) -> str:
         return "handshake"
     if command in MEAL_COMMANDS and not message.rstrip().endswith(("?", "？")):
         return "eat"
-    return "none"
+    if "?" in message or "？" in message:
+        return "none"
+    spell = re.sub(r"^(?:给我)?(?:施展|施放|表演一下)?", "", command.removesuffix("吧"))
+    return SPELL_REQUESTS.get(spell, "none")
 
 
 def parse_response(content: str, user_message: str = "") -> ChatResponse:
@@ -52,13 +66,20 @@ def parse_response(content: str, user_message: str = "") -> ChatResponse:
         data = None
     if isinstance(data, dict) and isinstance(data.get("reply"), str) and data["reply"].strip():
         reply = data["reply"].strip()
-        action = data.get("action") if data.get("action") in ACTIONS else "none"
-        emotion = data.get("emotion") if data.get("emotion") in EMOTIONS else "neutral"
+        action = data.get("action")
+        emotion = data.get("emotion")
+        if not isinstance(action, str) or action not in ACTIONS:
+            action = "none"
+        if not isinstance(emotion, str) or emotion not in EMOTIONS:
+            emotion = "neutral"
     else:
         reply, action, emotion = content.strip(), "none", "neutral"
     explicit = requested_action(user_message)
     if explicit != "none":
         action = explicit
+    elif action in MAGIC_COMMANDS.values():
+        # A spell can only come from the current user's command, never the model alone.
+        action = "none"
     elif action == "eat" and (
         user_message.rstrip().endswith(("?", "？"))
         or re.search(r"(?:不要|不想|别|不准).{0,5}(?:喂|吃)", user_message)

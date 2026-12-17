@@ -11,16 +11,25 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QMenu,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
+    QStackedWidget,
+    QStyleFactory,
     QSystemTrayIcon,
+    QTabBar,
+    QToolButton,
     QVBoxLayout,
+    QWidget,
 )
 
 from deskpaw.core.bond import ACTIVITIES, CARE_INTERVAL
+from deskpaw.pet.constants import IDLE_PLAY
 from deskpaw.ui import actions
-from deskpaw.ui.theme import STYLE, icon, label
+from deskpaw.ui.panel_art import action_icon, meadow, play_icon
+from deskpaw.ui.theme import PANEL_STYLE, STYLE, icon, label
 
 
 def paw_icon() -> QIcon:
@@ -44,11 +53,13 @@ class PetPortrait(QPushButton):
     def __init__(self, pet) -> None:
         super().__init__()
         self.pet = pet
-        self.setFixedSize(154, 158)
+        self.setFixedSize(280, 180)
+        self.setAutoDefault(False)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setAccessibleName("摸摸宠物")
         self.setToolTip("点一下摸摸它，也可以回应握爪")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.clicked.connect(pet.pet_once)
+        self.clicked.connect(lambda: pet.pet_once(head=True))
         pet.tick_timer.timeout.connect(self.update)
 
     def paintEvent(self, event) -> None:  # noqa: N802
@@ -56,15 +67,19 @@ class PetPortrait(QPushButton):
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            if self.hasFocus() or self.underMouse():
+            if self.hasFocus():
                 painter.setPen(QColor("#dca77b"))
                 painter.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 14, 14)
             now = time.monotonic()
             # Reserve room above the ears for the double hop and below the paws for speech.
-            pet.paint_portrait(painter, QRectF(self.rect()).adjusted(4, 18, -4, -24), now)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(94, 85, 45, 34))
+            stage = QRectF(self.rect()).adjusted(33, 16, -33, -30)
+            painter.drawEllipse(QRectF(stage.center().x() - 55, stage.bottom() - 7, 110, 13))
+            pet.paint_portrait(painter, stage, now)
             if pet.bubble and now < pet.bubble_until:
                 font = painter.font()
-                font.setPixelSize(11)
+                font.setPixelSize(12)
                 painter.setFont(font)
                 painter.setPen(QColor("#76513a"))
                 caption = painter.fontMetrics().elidedText(
@@ -82,191 +97,220 @@ class ControlDialog(QDialog):
         super().__init__()
         self.pet = pet
         self.setWindowTitle("DeskPaw · 宠物管理")
+        self.setObjectName("PetPanel")
         self.setFixedWidth(438)
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(PANEL_STYLE)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 16, 22, 20)
-        layout.setSpacing(14)
-
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
+        layout.setContentsMargins(0, 0, 0, 12)
+        layout.setSpacing(0)
+        self._add_scene(layout)
         commands = actions.interactions(pet)
-        self._add_header(layout, commands["mood"])
-        self._add_profile(layout)
-        self._add_interactions(layout, commands)
-        self._add_games(layout)
-        self._add_desktop_controls(layout)
+        self._add_stats(layout, commands["mood"])
+
+        self.tabs = QTabBar()
+        self.tabs.setObjectName("Activities")
+        self.tabs.setAccessibleName("操作分类")
+        self.tabs.setDrawBase(False)
+        self.tabs.setExpanding(True)
+        self.tabs.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.pages = QStackedWidget()
+        self._daily(self._page("日常"), commands)
+        self._solo(self._page("自己玩"))
+        games = self._page("小游戏")
+        self.games = actions.games(pet)
+        self.game_buttons = [self._shortcut(games, cmd) for cmd in self.games]
+        magic = self._page("魔法")
+        self.spell_buttons = [(self._shortcut(magic, cmd), cmd.hint) for cmd in actions.spells(pet)]
+        self._desktop(self._page("桌面"))
+        self.tabs.currentChanged.connect(self.pages.setCurrentIndex)
+        controls = QVBoxLayout()
+        controls.setContentsMargins(18, 0, 18, 0)
+        controls.setSpacing(10)
+        controls.addWidget(self.tabs)
+        controls.addWidget(self.pages)
+        layout.addLayout(controls)
         pet.controls_changed.connect(self.refresh)
         self.refresh()
 
-    def _add_header(self, layout: QVBoxLayout, mood: actions.Command) -> None:
+    def _add_scene(self, layout: QVBoxLayout) -> None:
+        scene = QLabel()
+        scene.setFixedSize(self.width(), 224)
+        scene.setPixmap(meadow(scene.width(), scene.height()))
+        body = QVBoxLayout(scene)
+        body.setContentsMargins(20, 12, 16, 0)
+        body.setSpacing(0)
         header = QHBoxLayout()
-        paw = QLabel()
-        paw.setPixmap(icon("paw", "#ba5928", 23).pixmap(QSize(23, 23)))
-        header.addWidget(paw)
-        header.addWidget(label("DeskPaw", "Brand"), 1)
-        self.mood_button = QPushButton(icon(mood.symbol), mood.title)
-        self.mood_button.setObjectName("Quiet")
-        self.mood_button.clicked.connect(mood.run)
-        header.addWidget(self.mood_button)
-        settings = QPushButton(icon("settings"), "设置")
-        settings.setObjectName("Quiet")
-        settings.clicked.connect(self.pet.open_settings)
-        header.addWidget(settings)
-        layout.addLayout(header)
-
-    def _add_profile(self, layout: QVBoxLayout) -> None:
-        profile = QFrame()
-        profile.setObjectName("Profile")
-        body = QHBoxLayout(profile)
-        body.setContentsMargins(19, 14, 12, 12)
-        stats = QVBoxLayout()
-        stats.setSpacing(8)
-        identity = QHBoxLayout()
+        header.setSpacing(8)
         self.pet_label = label("", "Title")
+        header.addWidget(self.pet_label)
+        self.dot = QFrame()
+        self.dot.setFixedSize(7, 7)
+        header.addWidget(self.dot)
         self.state_label = label("", "Presence")
-        identity.addWidget(self.pet_label)
-        identity.addWidget(self.state_label)
-        identity.addStretch()
-        stats.addLayout(identity)
-        stats.addSpacing(4)
-        self.mood_label = label("", "Metric")
-        self.closeness_label = label("亲密度", "Metric")
+        header.addWidget(self.state_label)
+        header.addStretch()
+        self.stop = QPushButton(icon("stop"), "结束游戏")
+        self.stop.clicked.connect(self.pet.stop_game)
+        self.restore_button = QPushButton()
+        self.restore_button.clicked.connect(self._restore)
+        settings = QPushButton(icon("settings"), "")
+        settings.setStyleSheet("QPushButton#Header { padding: 0; }")
+        settings.setAccessibleName("设置")
+        settings.setToolTip("设置")
+        settings.setFixedWidth(32)
+        settings.setIconSize(QSize(18, 18))
+        settings.clicked.connect(self.pet.open_settings)
+        for button in (self.stop, self.restore_button, settings):
+            button.setObjectName("Header")
+            button.setFixedHeight(32)
+            button.setAutoDefault(False)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            header.addWidget(button)
+        body.addLayout(header)
+        self.portrait = PetPortrait(self.pet)
+        body.addWidget(self.portrait, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(scene)
+
+    def _add_stats(self, layout: QVBoxLayout, mood: actions.Command) -> None:
+        stats = QHBoxLayout()
+        stats.setContentsMargins(22, 17, 22, 13)
+        stats.setSpacing(22)
+        self.mood_button = QPushButton()
+        self.mood_button.setObjectName("Metric")
+        self.mood_button.setAutoDefault(False)
+        self.mood_button.setAccessibleName(mood.title)
+        self.mood_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mood_button.clicked.connect(mood.run)
         self.satiety_label = label("", "Metric")
+        self.mood_bar = QProgressBar()
         self.satiety_bar = QProgressBar()
         self.satiety_bar.setObjectName("Satiety")
         self.satiety_bar.setToolTip(
             f"每 {CARE_INTERVAL // 60} 分钟消耗 1 点，正餐补 {ACTIVITIES['feed'].satiety} 点，"
             f"找到零食补 {ACTIVITIES['snack'].satiety} 点"
         )
-        self.satiety_value = label("", "MetricValue")
-        self.mood_bar = QProgressBar()
         self.closeness_bar = QProgressBar()
         self.closeness_bar.setObjectName("Closeness")
         self.mood_value = label("", "MetricValue")
+        self.satiety_value = label("", "MetricValue")
         self.closeness_value = label("", "MetricValue")
-        for title, value, bar in (
-            (self.mood_label, self.mood_value, self.mood_bar),
-            (self.satiety_label, self.satiety_value, self.satiety_bar),
-            (self.closeness_label, self.closeness_value, self.closeness_bar),
+        for title, value, bar, name in (
+            (self.mood_button, self.mood_value, self.mood_bar, "心情"),
+            (self.satiety_label, self.satiety_value, self.satiety_bar, "饱食度"),
+            (label("亲密度", "Metric"), self.closeness_value, self.closeness_bar, "亲密度"),
         ):
-            metric = QHBoxLayout()
-            metric.addWidget(title)
-            metric.addStretch()
-            metric.addWidget(value)
-            stats.addLayout(metric)
+            metric = QVBoxLayout()
+            metric.setSpacing(7)
+            row = QHBoxLayout()
+            row.setSpacing(3)
+            row.addWidget(title, 1)
+            row.addWidget(value)
+            metric.addLayout(row)
+            bar.setAccessibleName(name)
             bar.setTextVisible(False)
             bar.setFixedHeight(6)
-            stats.addWidget(bar)
-        stats.addSpacing(5)
-        body.addLayout(stats, 1)
-        self.portrait = PetPortrait(self.pet)
-        body.addWidget(self.portrait)
-        layout.addWidget(profile)
+            metric.addWidget(bar)
+            stats.addLayout(metric, 1)
+        layout.addLayout(stats)
         self.save_warning = label(actions.SAVE_WARNING, "Badge")
-        layout.addWidget(self.save_warning)
+        layout.addWidget(self.save_warning, 0, Qt.AlignmentFlag.AlignHCenter)
 
-    def _add_interactions(self, layout: QVBoxLayout, commands: dict[str, actions.Command]) -> None:
-        interactions = QHBoxLayout()
-        interactions.setSpacing(8)
-        for key in ("chat", "feed", "handshake", "sleep"):
-            command = commands[key]
-            color = "#ffffff" if key == "chat" else "#9b623c"
-            button = QPushButton(icon(command.symbol, color), command.title)
-            button.clicked.connect(command.run)
-            button.setMinimumHeight(42)
-            if key == "chat":
-                button.setObjectName("Primary")
-            if key == "feed":
-                self.feed_button = button
-            interactions.addWidget(button, 4 if key == "chat" else 3)
-        layout.addLayout(interactions)
+    def _page(self, name: str) -> QHBoxLayout:
+        page = QWidget()
+        page.setAccessibleName(name)
+        row = QHBoxLayout(page)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(2)
+        self.tabs.addTab(name)
+        self.pages.addWidget(page)
+        return row
 
-    def _add_games(self, layout: QVBoxLayout) -> None:
-        games_title = QHBoxLayout()
-        self.games_title = label("小游戏", "SectionTitle")
-        games_title.addWidget(self.games_title)
-        games_title.addStretch()
-        self.stop = QPushButton(icon("stop"), "结束游戏")
-        self.stop.setObjectName("StopGame")
-        self.stop.clicked.connect(self.pet.stop_game)
-        games_title.addWidget(self.stop)
-        layout.addLayout(games_title)
-        games = QHBoxLayout()
-        games.setSpacing(8)
-        self.game_buttons = []
-        colors = {
-            "ball": ("#ffebd5", "#bd5726"),
-            "frisbee": ("#e2f2f4", "#227c84"),
-            "light": ("#fff1c9", "#a06b12"),
-            "snack": ("#fce6e6", "#b35257"),
-            "gomoku": ("#e8e7f9", "#645497"),
-        }
-        for command in actions.games(self.pet):
-            button = QPushButton()
-            button.setObjectName("GameTile")
-            button.setFixedHeight(84)
-            button.setAccessibleName(command.title)
-            button.setToolTip(command.hint)
-            tile = QVBoxLayout(button)
-            tile.setContentsMargins(2, 10, 2, 9)
-            tile.setSpacing(6)
-            background, stroke = colors[command.symbol]
-            image = QLabel()
-            image.setFixedSize(36, 36)
-            image.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            image.setStyleSheet(f"background: {background}; border-radius: 18px;")
-            image.setPixmap(icon(command.symbol, stroke).pixmap(QSize(22, 22)))
-            tile.addWidget(image, 0, Qt.AlignmentFlag.AlignHCenter)
-            tile.addWidget(label(command.title, "GameName"), 0, Qt.AlignmentFlag.AlignHCenter)
-            for child in button.findChildren(QLabel):
-                child.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            button.clicked.connect(lambda checked=False, run=command.run: run())
-            games.addWidget(button, 1)
-            self.game_buttons.append(button)
-        layout.addLayout(games)
+    @staticmethod
+    def _shortcut(row: QHBoxLayout, command: actions.Command) -> QToolButton:
+        button = QToolButton()
+        button.setObjectName("Shortcut")
+        button.setAccessibleName(command.title)
+        button.setText(command.title)
+        button.setToolTip(command.hint)
+        button.setIcon(action_icon(command.symbol))
+        button.setIconSize(QSize(48, 48))
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        button.setFixedHeight(84)
+        button.clicked.connect(lambda checked=False: command.run())
+        row.addWidget(button, 1)
+        return button
 
-    def _add_desktop_controls(self, layout: QVBoxLayout) -> None:
+    def _daily(self, row: QHBoxLayout, commands: dict[str, actions.Command]) -> None:
+        self._shortcut(row, commands["chat"])
+        self.feed_button = self._shortcut(row, commands["feed"])
+        self._shortcut(row, commands["handshake"])
+        button = self.sleep_button = self._shortcut(row, commands["sleep"])
+        button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        # The native macOS style omits the arrow on styled split buttons.
+        style = QStyleFactory.create("Fusion")
+        style.setParent(button)
+        button.setStyle(style)
+        button.setToolTip("睡觉时自动换姿，点右侧箭头可指定睡姿")
+        self.sleep_menu = actions.sleep_menu(button, self.pet)
+        button.setMenu(self.sleep_menu)
+
+    def _solo(self, row: QHBoxLayout) -> None:
+        self.play_buttons = {}
+        for key, command in actions.solo_actions(self.pet).items():
+            button = self._shortcut(row, command)
+            pose = IDLE_PLAY[key]
+            frame = (
+                pose.loop.alternate if pose.loop else ("run" if key == "zoomies" else pose.sprite)
+            )
+            source = self.pet._sources[frame]
+            if not source.isNull():
+                button.setIcon(play_icon(source))
+                button.setIconSize(QSize(56, 48))
+            if key == "chew_cable":
+                button.setText("咬数据线")
+            self.play_buttons[key] = button
+
+    def _desktop(self, row: QHBoxLayout) -> None:
         pet = self.pet
-        layout.addWidget(label("桌面控制", "SectionTitle"))
-        row = QHBoxLayout()
-        self.visibility = QPushButton()
-        self.visibility.clicked.connect(pet.toggle_visibility)
-        self.pause = QPushButton()
-        self.pause.clicked.connect(lambda: pet.set_paused(not pet.desktop.paused))
-        self.lock = QPushButton()
-        self.lock.clicked.connect(lambda: pet.set_locked(not pet.desktop.locked))
-        self.more = QPushButton(icon("window"), "停靠")
-        self.more.clicked.connect(self._more)
-        for button in (self.visibility, self.pause, self.lock, self.more):
-            row.addWidget(button, 1)
-        layout.addLayout(row)
-
-    def refresh(self) -> None:
-        name = self.pet.settings.pet_name
-        self.pet_label.setText(
-            self.pet_label.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 116)
+        self.visibility = self._shortcut(
+            row, actions.Command("隐藏", "hide", pet.toggle_visibility)
         )
-        self.pet_label.setToolTip(name)
+        self.pause = self._shortcut(
+            row, actions.Command("暂停", "pause", lambda: pet.set_paused(not pet.desktop.paused))
+        )
+        self.lock = self._shortcut(
+            row, actions.Command("锁定", "lock", lambda: pet.set_locked(not pet.desktop.locked))
+        )
+        self.more = self._shortcut(row, actions.Command("停靠", "window", self._more))
+
+    def _restore(self) -> None:
+        if not self.pet.isVisible():
+            self.pet.show_pet()
+        elif self.pet.desktop.paused:
+            self.pet.set_paused(False)
+        elif self.pet.desktop.locked:
+            self.pet.set_locked(False)
+
+    def _refresh_desktop(self) -> None:
         visible = self.pet.isVisible()
         paused, locked = self.pet.desktop.paused, self.pet.desktop.locked
-        self.visibility.setText("隐藏" if visible else "显示")
-        self.visibility.setIcon(icon("hide" if visible else "show"))
-        self.pause.setText("恢复" if paused else "暂停")
-        self.pause.setIcon(icon("resume" if paused else "pause"))
-        self.lock.setText("解锁" if locked else "锁定")
-        self.lock.setIcon(icon("unlock" if locked else "lock"))
-        bond = self.pet.bond
-        self.save_warning.setVisible(bond.save_failed)
-        self.mood_label.setText(f"心情 · {bond.mood_name}")
-        self.satiety_label.setText(f"饱食度 · {bond.appetite}")
-        self.satiety_bar.setValue(bond.satiety)
-        self.satiety_value.setText(f"{bond.satiety} / 100")
-        gain = min(ACTIVITIES["feed"].satiety, 100 - bond.satiety)
-        self.feed_button.setToolTip("已经吃饱啦" if bond.full else f"喂一份正餐，饱食度 +{gain}")
-        self.mood_value.setText(f"{bond.mood} / 100")
-        self.closeness_value.setText(f"{bond.intimacy} / 100")
-        self.mood_bar.setValue(bond.mood)
-        self.closeness_bar.setValue(bond.intimacy)
+        for button, text, symbol in (
+            (self.visibility, "隐藏" if visible else "显示", "hide" if visible else "show"),
+            (self.pause, "恢复" if paused else "暂停", "resume" if paused else "pause"),
+            (self.lock, "解锁" if locked else "锁定", "unlock" if locked else "lock"),
+        ):
+            button.setText(text)
+            button.setAccessibleName(text)
+            button.setIcon(action_icon(symbol))
+        self.more.setEnabled(not locked)
         playing = self.pet.game_mode != "off"
+        self.stop.setVisible(playing)
+        self.restore_button.setVisible(not visible or paused or locked)
+        self.restore_button.setText("显示" if not visible else "恢复" if paused else "解锁")
         self.state_label.setText(
             "已隐藏"
             if not visible
@@ -276,14 +320,48 @@ class ControlDialog(QDialog):
             if playing
             else self.pet.state_label
         )
+        color = "#9e9284" if not visible or paused else "#528863"
+        self.dot.setStyleSheet(f"background: {color}; border-radius: 3px;")
+
+    def refresh(self) -> None:
+        self._refresh_desktop()
+        name = self.pet.settings.pet_name
+        self.pet_label.setText(
+            self.pet_label.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 128)
+        )
+        self.pet_label.setToolTip(name)
+        bond = self.pet.bond
+        self.save_warning.setVisible(bond.save_failed)
+        self.mood_button.setText(f"心情 · {bond.mood_name}")
+        self.mood_button.setToolTip(f"看看心情 · {bond.mood} / 100")
+        appetite = " · 饿了" if bond.hungry else " · 饱了" if bond.full else ""
+        self.satiety_label.setText(f"饱食度{appetite}")
+        self.satiety_label.setToolTip(f"{bond.appetite} · {bond.satiety} / 100")
+        self.mood_bar.setValue(bond.mood)
+        self.satiety_bar.setValue(bond.satiety)
+        self.closeness_bar.setValue(bond.intimacy)
+        self.mood_value.setText(str(bond.mood))
+        self.satiety_value.setText(str(bond.satiety))
+        self.closeness_value.setText(str(bond.intimacy))
+        gain = min(ACTIVITIES["feed"].satiety, 100 - bond.satiety)
+        self.feed_button.setToolTip("已经吃饱啦" if bond.full else f"喂一份正餐，饱食度 +{gain}")
+        for action in self.sleep_menu.actions():
+            action.setChecked(action.data() == self.pet.sleep_choice)
         self.portrait.update()
-        self.stop.setVisible(playing)
-        self.stop.setEnabled(playing)
-        reason = self.pet.game_block_reason()
-        self.games_title.setText(actions.game_title(reason))
-        for button in self.game_buttons:
+        reason = self.pet.action_block_reason()
+        for button, hint in self.spell_buttons:
             button.setEnabled(not reason)
-        self.more.setEnabled(not locked)
+            button.setToolTip(
+                reason or (hint if self.pet.settings.effects else "特效已关闭，仅播放动作")
+            )
+        for key, button in self.play_buttons.items():
+            blocked = actions.solo_block_reason(self.pet, key)
+            button.setEnabled(not blocked)
+            button.setToolTip(blocked or button.accessibleName())
+        reason = self.pet.game_block_reason()
+        for button, command in zip(self.game_buttons, self.games, strict=True):
+            button.setEnabled(not reason)
+            button.setToolTip(reason or command.hint)
 
     def _more(self) -> None:
         menu = QMenu(self)
@@ -296,11 +374,12 @@ class ControlDialog(QDialog):
         self.refresh()
         super().showEvent(event)
 
-    def closeEvent(self, event) -> None:  # noqa: N802
+    def reject(self) -> None:
+        # Closing the panel or pressing Escape must leave one way back to the pet.
         controls = self.pet.desktop_controls
         if not self.pet.isVisible() and (controls is None or not controls.tray.isVisible()):
             self.pet.show_pet()
-        super().closeEvent(event)
+        super().reject()
 
 
 class DesktopControls(QObject):

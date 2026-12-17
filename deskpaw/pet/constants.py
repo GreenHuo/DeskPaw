@@ -45,9 +45,34 @@ MOOD_GESTURES = {
     ),
     "sniff": Pose("side_sit", 2.0, label="闻一闻", mark=("bowl", 1.7)),
     "satisfied": Pose("sit_blink", 1.6, label="好满足", mark=("heart", 1.1)),
+    "shy": Pose("sit_blink", 2.2, label="害羞了", mark=("blush", 1.9)),
+    "proud": Pose("sit", 2.1, label="小得意", mark=("crown", 1.8), events=((0.5, "joy"),)),
+    "surprised": Pose("sit", 1.6, label="好惊喜", mark=("exclaim", 1.2)),
+    "worried": Pose("sit_look", 2.3, label="有点担心", mark=("sweat", 1.9)),
+    "cuddle": Pose(
+        "paw", 2.2, label="撒娇中", mark=("heart", 1.9), particles=(("heart", 2, "head"),)
+    ),
+    "doze": Pose("sit_blink", 2.8, label="打盹中", mark=("snot", 2.3)),
+}
+
+SPELLS = {
+    "levitate": Pose("sit_blink", 3.8, label="星轨浮空"),
+    "meteor": Pose("sit_look", 3.6, label="流星许愿"),
+    "bloom": Pose("paw", 3.8, label="繁花绽放"),
+}
+
+IDLE_PLAY = {
+    "chew_slipper": Pose("slipper", 3.6, label="撕咬拖鞋", loop=FrameLoop("slipper_tug", 0.42)),
+    "chew_cable": Pose("cable", 3.3, label="撕咬数据线", loop=FrameLoop("cable_tug", 0.38)),
+    "rummage": Pose("bin", 4.0, label="翻垃圾桶", loop=FrameLoop("bin_prize", 1.0)),
+    "sneak_snack": Pose("snack", 3.6, label="偷吃零食", loop=FrameLoop("snack_prize", 0.9)),
+    "solo_ball": Pose("paw", 4.2, label="自己玩球"),
+    "zoomies": Pose("pet", 4.8, label="转圈狂奔"),
 }
 
 POSES = {
+    **IDLE_PLAY,
+    **SPELLS,
     **MOOD_GESTURES,
     "idle": Pose("sit"),
     "idle_blink": Pose("sit_blink", 0.24),
@@ -66,7 +91,7 @@ POSES = {
     ),
     "happy": Pose("happy", 1.5, mark=("heart", 1.4), particles=(("heart", 3, "head"),)),
     "play": Pose("happy", 1.5, mark=("note", 1.6), particles=(("note", 2, "head"),)),
-    "annoyed": Pose("back", 3, mark=("anger", 1.6)),
+    "annoyed": Pose("back", 3, label="生气了", mark=("anger", 1.6)),
     "dizzy": Pose(duration=1.5, mark=("star", None)),
     "drag": Pose("lift", mark=("exclaim", 0.8), loop=FrameLoop("lift_b", 0.18)),
     "drop": Pose("lift"),

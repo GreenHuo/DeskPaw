@@ -23,12 +23,21 @@ from deskpaw.ui.theme import STYLE
 
 from . import behavior
 from .animation import PetAnimationMixin
-from .constants import POSES, TIMED_TRANSITIONS
+from .constants import IDLE_PLAY, POSES, SPELLS, TIMED_TRANSITIONS
 from .games import PetGamesMixin
 from .placement import PetPlacementMixin
+from .sleep import SLEEP_CHOICES, SLEEP_POSES
+from .zoomies import ZoomiesMixin
+
+REST_LINES = (
+    "休息啦，走两步吧！",
+    "歇会儿，看看窗外。",
+    "喝口水，歇一歇？",
+    "陪我伸个懒腰吧！",
+)
 
 
-class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
+class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, ZoomiesMixin, QWidget):
     """Own Qt objects, runtime state, event handling and behavior coordination."""
 
     controls_changed = Signal()
@@ -66,10 +75,16 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
 
     def _init_behavior(self) -> None:
         self.state = "idle"
+        self.sleep_choice = "auto"
+        self.sleep_pose = "prone"
+        self.next_sleep_turn = float("inf")
         self.state_since = time.monotonic()
         self.last_tick_at = self.state_since
         self.last_interaction = self.state_since
         self.next_hunger_hint = 0.0
+        self.next_rest = self.state_since + self.settings.rest_minutes * 60
+        self.rest_index = 0
+        self.last_ambient_text = ""
         self.next_ambient = self.state_since + self.bond.ambient_delay(random)
         self.next_roam = self.state_since + 8
         self.next_idle_action = self.state_since + self.bond.idle_delay(random)
@@ -79,6 +94,9 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
         self.walk_distance = 0.0
         self.direction = 1
         self.reaction_index = 0
+        self.head_pat_index = 0
+        self.missed_you = False
+        self.last_scene_line = ""
         self.bubble = ""
         self.bubble_until = 0.0
         self.ambient_reply = ""
@@ -89,6 +107,8 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
         self.press_global: QPoint | None = None
         self.dragging = False
         self.click_count = 0
+        self.pressed_head = False
+        self.dragged_mischief = ""
         self.last_click = 0.0
         self.click_timer = QTimer(self)
         self.click_timer.setSingleShot(True)
@@ -140,6 +160,8 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
 
     @property
     def state_label(self) -> str:
+        if self.state == "sleep":
+            return SLEEP_CHOICES[self.sleep_pose]
         return POSES[self.state].label
 
     def show_mood(self) -> None:
@@ -160,14 +182,35 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
         self.say(words)
 
     def _set_state(self, state: str) -> None:
+        if self.state == state == "sleep":
+            # Chat can keep the sleeping pose. Don't restart the nap or its roll.
+            return
         spec = POSES[state]
         now = time.monotonic()
         previous_pose, previous_motion, interrupted = self._transition_source(now)
-        if self.emotion is not None:
+        if self.state == "sleep":
+            self.sleep_choice = "auto"
+            self.sleep_pose = "prone"
+            self.next_sleep_turn = float("inf")
+        elif state == "sleep":
+            if self.sleep_choice == "auto":
+                self.next_sleep_turn = now + 8
+            elif self.sleep_choice == "belly":
+                # Lie on one side first, then roll once the shoulders are down.
+                self.sleep_pose = "flat"
+                self.next_sleep_turn = now + 0.4
+            else:
+                self.sleep_pose = self.sleep_choice
+        if self._has_face_mark():
+            # A cheek or crown must not jump to the generic icon slot on interruption.
+            self.emotion = None
+        elif self.emotion is not None:
             self.emotion.stop(now)
         self.roam_until = 0
         self.state = state
         self.state_since = now
+        if state == "zoomies":
+            self._start_zoomies()
         self._begin_pose_transition(
             previous_pose, previous_motion, snapshot=interrupted, started=now
         )
@@ -182,6 +225,7 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
 
     def _interact(self, state: str | None = None) -> None:
         self.last_interaction = time.monotonic()
+        self.missed_you = False
         self.next_roam = self.last_interaction + 8
         self.next_idle_action = self.last_interaction + self.bond.idle_delay(random)
         self.next_ambient = self.last_interaction + self.bond.ambient_delay(random)
@@ -209,16 +253,62 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
         self._advance_drop(now)
         if self.game_mode != "off":
             self._update_game(now, dt)
+        if self.state == "zoomies":
+            self._advance_zoomies(now)
         transition = TIMED_TRANSITIONS.get(self.state)
         if transition is not None:
             duration, next_state = transition
-            if now - self.state_since > duration:
+            # A press just before the last frame still counts as being caught.
+            pending = self.state in behavior.CAUGHT_LINES and (
+                self.press_global is not None or self.click_timer.isActive()
+            )
+            if not pending and now - self.state_since > duration:
                 self._set_state(next_state)
         if self.perch is not None and self.state == "idle":
             self._set_state("perch")
+        if self.state == "sleep" and now >= self.next_sleep_turn:
+            if self.sleep_choice != "auto" or not self.desktop.paused:
+                pose = SLEEP_POSES[self.sleep_pose].next_pose
+                self._change_sleep_pose(
+                    pose if self.sleep_choice == "auto" else self.sleep_choice, now
+                )
+        if self.settings.rest_reminders and now >= self.next_rest:
+            self._remind_to_rest(now)
         if not self.desktop.paused and self.perch is None:
             self._advance_idle(now, dt)
         self.update()
+
+    def _remind_to_rest(self, now: float) -> None:
+        """Wait for a quiet moment, combining all missed intervals into one reminder."""
+        if (
+            self.desktop.paused
+            or self.dragging
+            or self.press_global is not None
+            or self.game_mode != "off"
+            or self.state not in {"idle", "sleep", "perch"}
+            or self.bubble
+            or self.click_timer.isActive()
+        ):
+            return
+        message = REST_LINES[self.rest_index]
+        if self.perch is not None:
+            # The compact ledge window has no room above the ears for a bubble.
+            controls = self.desktop_controls
+            if (
+                controls is None
+                or not controls.tray.isVisible()
+                or not controls.tray.supportsMessages()
+            ):
+                self.next_rest = now + 5
+                return
+            controls.tray.showMessage(f"{self.settings.pet_name} · 休息提醒", message)
+        else:
+            self.ambient_reply = ""
+            if self.state == "idle":
+                self._interact("listen")
+            self.say(message, 10)
+        self.rest_index = (self.rest_index + 1) % len(REST_LINES)
+        self.next_rest = now + self.settings.rest_minutes * 60
 
     def _advance_idle(self, now: float, dt: float) -> None:
         if self.state != "idle" or self.game_mode != "off" or self.hovered or self.dragging:
@@ -227,15 +317,21 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
         if idle_for > self.settings.idle_seconds:
             self.ambient_reply = ""
             self._set_state("yawn")
-            self.say("哈啊～困了…", 1.2)
+            if self.settings.ambient_chatter:
+                self._scene_line("yawn", 2.3)
+            return
+        if self.bubble:
+            if self.roam_until:
+                self._advance_roaming(now, dt)
             return
         hunger_due = self.bond.hungry and now >= self.next_hunger_hint and idle_for >= 5
+        waiting = not self.missed_you and idle_for >= max(20, self.settings.idle_seconds * 0.7)
         if (
             self.settings.ambient_chatter
-            and (now >= self.next_ambient or hunger_due)
-            and idle_for < self.settings.idle_seconds - 8
+            and (now >= self.next_ambient or hunger_due or waiting)
+            and idle_for < self.settings.idle_seconds - (4 if waiting else 8)
         ):
-            self._ambient_event(now)
+            self._ambient_event(now, waiting=waiting)
             return
         self._advance_roaming(now, dt)
         if (
@@ -243,8 +339,51 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
             and now >= self.next_idle_action
             and idle_for < self.settings.idle_seconds - 3
         ):
-            self.last_idle_action = behavior.idle_gesture(self.bond, self.last_idle_action)
-            self._set_state(self.last_idle_action)
+            remaining = self.settings.idle_seconds - idle_for
+            play = tuple(
+                key
+                for key, pose in IDLE_PLAY.items()
+                if pose.duration < remaining
+                and (key != "zoomies" or (self.settings.roam and not self.desktop.locked))
+                and (key != "sneak_snack" or not self.bond.full)
+            )
+            self.last_idle_action = behavior.idle_gesture(
+                self.bond, self.last_idle_action, play=play
+            )
+            if self.last_idle_action in IDLE_PLAY:
+                self._start_idle_play(self.last_idle_action, automatic=True)
+            else:
+                self._set_state(self.last_idle_action)
+
+    def _scene_line(self, scene: str, seconds: float = 2.8) -> None:
+        lines = behavior.SCENE_LINES[scene]
+        self.last_scene_line = random.choice(
+            [line for line in lines if line != self.last_scene_line]
+        )
+        self.say(self.last_scene_line, seconds)
+
+    def play_alone(self, name: str) -> None:
+        """Preview the same short actions the pet can start while idle."""
+        if name not in IDLE_PLAY or self.dragging or self.drop_from_y is not None:
+            return
+        reason = self.action_block_reason()
+        if reason or (name == "zoomies" and self.desktop.locked):
+            self.say(reason or "请先解锁位置")
+            return
+        if self._hidden:
+            self.show_pet()
+        self._prepare_action()
+        self._start_idle_play(name, automatic=False)
+
+    def _start_idle_play(self, name: str, *, automatic: bool) -> None:
+        self.ambient_reply = ""
+        if automatic:
+            self._set_state(name)
+        else:
+            self._interact(name)
+        self.next_roam = max(self.next_roam, self.state_since + IDLE_PLAY[name].duration + 3)
+        if not automatic or self.settings.ambient_chatter:
+            self._scene_line(name)
 
     def _stop_roaming(self, now: float) -> None:
         previous, motion, snapshot = self._transition_source(now)
@@ -266,6 +405,8 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
             self.direction = random.choice((-1, 1))
             self.next_roam = now + random.uniform(11, 20)
             self._begin_pose_transition(previous, motion, snapshot=snapshot, started=now)
+            if self.settings.ambient_chatter and random.random() < 0.35:
+                self._scene_line("roam", 1.8)
         if now >= self.roam_until:
             return
         if sys.platform != "darwin":
@@ -281,12 +422,17 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
             self._stop_roaming(now)
             self.next_idle_action = now + self.bond.idle_delay(random)
 
-    def _ambient_event(self, now: float) -> None:
+    def _ambient_event(self, now: float, *, waiting: bool = False) -> None:
         self.next_ambient = now + self.bond.ambient_delay(random)
         hunger_due = self.bond.hungry and now >= self.next_hunger_hint
         if hunger_due:
             self.next_hunger_hint = now + behavior.HUNGER_COOLDOWN
-        response = behavior.ambient_response(self.bond, hunger_due=hunger_due)
+        elif waiting:
+            self.missed_you = True
+        response = behavior.ambient_response(
+            self.bond, hunger_due=hunger_due, previous=self.last_ambient_text, waiting=waiting
+        )
+        self.last_ambient_text = response.text
         self.ambient_reply = response.reply
         self.ambient_reply_until = now + behavior.REPLY_WINDOW
         self._set_state(response.state)
@@ -312,7 +458,9 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
 
     def enterEvent(self, event) -> None:  # noqa: N802 - Qt override
         self.hovered = True
-        if self.state in {"idle", "sleep"}:
+        if self.state == "idle" or (
+            self.state == "sleep" and time.monotonic() - self.state_since > 0.5
+        ):
             self._interact("look")
         super().enterEvent(event)
 
@@ -330,6 +478,7 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
             self._squash = (time.monotonic(), 0.045, 0.17, "y")
             self.update()
             self.press_global = event.globalPosition().toPoint()
+            self.pressed_head = self._head_hit(event.position())
             self.drag_offset = self.press_global - self.pos()
             self.dragging = False
             event.accept()
@@ -347,6 +496,7 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
                     event.accept()
                     return
                 self.dragging = True
+                self.dragged_mischief = behavior.CAUGHT_LINES.get(self.state, "")
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
                 self._cancel_game()
                 if self.perch is not None:
@@ -379,6 +529,9 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
         self.press_global = None
         if self.dragging:
             self._finish_drag(event.globalPosition().toPoint())
+            if self.dragged_mischief and self.perch is None:
+                self._caught(self.dragged_mischief)
+            self.dragged_mischief = ""
             return
         now = time.monotonic()
         self.click_count += 1
@@ -387,7 +540,7 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
             self.click_count = 0
             self.bond.reward("poke")
             self._interact("annoyed")
-            self.say("哼，别一直戳我！", 2.4)
+            self._scene_line("annoyed", 2.4)
         else:
             self.click_timer.start(QApplication.doubleClickInterval())
 
@@ -397,14 +550,22 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
         count = self.click_count
         self.click_count = 0
         if count == 1:
-            self.pet_once()
+            self.pet_once(head=self.pressed_head)
         elif count == 2:
             self.open_chat()
 
-    def pet_once(self) -> None:
+    def _caught(self, words: str) -> None:
+        self.ambient_reply = ""
+        self._interact("annoyed")
+        self.say(words, 2.8)
+
+    def pet_once(self, *, head: bool = False) -> None:
         self._cancel_clicks()
         if self._hidden:
             self.show_pet()
+        if self.state in behavior.CAUGHT_LINES:
+            self._caught(behavior.CAUGHT_LINES[self.state])
+            return
         if self.state in {"paw", "handshake_offer"}:
             self.bond.reward("handshake")
             self._interact("handshake")
@@ -422,10 +583,18 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
             self._interact("happy")
             self.say(reply, 2.5)
             return
-        state, words = behavior.click_reaction(self.bond.level, self.reaction_index)
-        self.reaction_index += 1
+        state, words = behavior.click_reaction(
+            self.bond.level,
+            self.head_pat_index if head else self.reaction_index,
+            intimacy=self.bond.intimacy,
+            head=head,
+        )
+        if head:
+            self.head_pat_index += 1
+        else:
+            self.reaction_index += 1
         self._interact(state)
-        self.say(words, 1.8)
+        self.say(words, 2.8)
 
     def populate_menu(self, menu: QMenu) -> None:
         self._refresh_care()
@@ -448,6 +617,30 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
     def feed(self) -> None:
         self.action("eat", "嗷呜，谢谢你！")
 
+    def action_block_reason(self) -> str:
+        if self.desktop.paused:
+            return "请先恢复活动"
+        if self.game_mode != "off":
+            return "请先结束游戏"
+        if self.perch is not None and self.desktop.locked:
+            return "请先解锁位置"
+        return ""
+
+    def cast_spell(self, spell: str) -> None:
+        if spell not in SPELLS or self.dragging or self.drop_from_y is not None:
+            return
+        reason = self.action_block_reason()
+        if reason:
+            self.say(reason)
+            return
+        if self._hidden:
+            self.show_pet()
+        self._prepare_action()
+        self.bubble = self.ambient_reply = ""
+        self.particles.clear()
+        self.emotion = None
+        self._interact(spell)
+
     def action(self, state: str, words: str) -> None:
         if state == "eat":
             self.ambient_reply = ""
@@ -468,9 +661,35 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
         self.say(words)
 
     def sleep(self) -> None:
+        self.sleep_in("auto")
+
+    def sleep_in(self, pose: str) -> None:
+        """Select a pose for this nap only. Automatic sleep keeps the yawn sequence."""
+        if pose not in SLEEP_CHOICES:
+            raise ValueError(f"未知睡姿：{pose}")
         self._prepare_action()
-        self._interact("yawn")
-        self.say("晚安，做个好梦。", 1.5)
+        if self._hidden:
+            self.show_pet()
+        if self.perch is not None:
+            self.say("先解锁位置，我才能躺下哦。")
+            self.controls_changed.emit()
+            return
+        self.ambient_reply = ""
+        self.sleep_choice = pose
+        if self.state == "sleep":
+            self._change_sleep_pose(self.sleep_pose if pose == "auto" else pose, time.monotonic())
+        else:
+            self._interact("yawn" if pose == "auto" else "sleep")
+            self.say("晚安，做个好梦。", 1.5)
+
+    def _change_sleep_pose(self, pose: str, now: float) -> None:
+        if pose != self.sleep_pose:
+            self._turn_in_sleep(pose, now)
+        self.next_sleep_turn = (
+            now + SLEEP_POSES[pose].seconds if self.sleep_choice == "auto" else float("inf")
+        )
+        self.controls_changed.emit()
+        self.update()
 
     def open_chat(self) -> None:
         self._cancel_game()
@@ -487,6 +706,9 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
 
     def _chat_answered(self, response: ChatResponse) -> None:
         action = response.action
+        if action in SPELLS:
+            self.cast_spell(action)
+            return
         if action == "eat":
             self.feed()
             return
@@ -500,7 +722,7 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
         else:
             self._cancel_game()
             self._interact(behavior.chat_pose(self.state, action, response.emotion))
-        if self.settings.effects and action != "sleep":
+        if self.settings.effects and action != "sleep" and not POSES[self.state].mark:
             mark = behavior.CHAT_MARKS.get(response.emotion)
             if mark is not None:
                 self.emotion = EmotionMark(mark, time.monotonic(), 1.6)
@@ -514,7 +736,14 @@ class PetWindow(PetAnimationMixin, PetPlacementMixin, PetGamesMixin, QWidget):
 
     def _apply_settings(self, settings: Settings) -> None:
         self._cancel_game()
+        if self.state == "zoomies":
+            self._set_state("idle")
         old_bottom = self.y() + self.normal_height
+        if (settings.rest_reminders, settings.rest_minutes) != (
+            self.settings.rest_reminders,
+            self.settings.rest_minutes,
+        ):
+            self.next_rest = time.monotonic() + settings.rest_minutes * 60
         self.settings = settings
         self.set_effects_enabled(settings.effects)
         self._resize_pet()

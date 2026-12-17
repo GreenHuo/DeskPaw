@@ -6,7 +6,11 @@ from collections.abc import Callable
 from functools import partial
 from typing import TYPE_CHECKING, NamedTuple
 
-from PySide6.QtWidgets import QApplication, QMenu
+from PySide6.QtGui import QActionGroup
+from PySide6.QtWidgets import QApplication, QMenu, QWidget
+
+from deskpaw.pet.constants import IDLE_PLAY, SPELLS
+from deskpaw.pet.sleep import SLEEP_CHOICES
 
 from .theme import add_action, icon
 
@@ -32,6 +36,47 @@ def interactions(pet: PetWindow) -> dict[str, Command]:
         "play": Command("逗它玩", "play", partial(pet.action, "play", "好耶！一起玩！")),
         "sleep": Command("睡觉", "sleep", pet.sleep),
     }
+
+
+def sleep_menu(parent: QWidget, pet: PetWindow) -> QMenu:
+    menu = QMenu("睡姿", parent)
+    menu.setIcon(icon("sleep"))
+    choices = QActionGroup(menu)
+    for pose, title in SLEEP_CHOICES.items():
+        action = menu.addAction(title)
+        action.setData(pose)
+        action.setCheckable(True)
+        action.setChecked(pose == pet.sleep_choice)
+        choices.addAction(action)
+    choices.triggered.connect(lambda action: pet.sleep_in(action.data()))
+    return menu
+
+
+def spells(pet: PetWindow) -> tuple[Command, ...]:
+    hints = {
+        "levitate": "闭上眼，跟着星轨慢慢飘起来",
+        "meteor": "抬头追着流星，悄悄许个愿",
+        "bloom": "挥一挥小爪子，让脚边开满花",
+    }
+    return tuple(
+        Command(pose.label, key, partial(pet.cast_spell, key), hints[key])
+        for key, pose in SPELLS.items()
+    )
+
+
+def solo_actions(pet: PetWindow) -> dict[str, Command]:
+    return {
+        key: Command(
+            pose.label, "ball" if key == "solo_ball" else "paw", partial(pet.play_alone, key)
+        )
+        for key, pose in IDLE_PLAY.items()
+    }
+
+
+def solo_block_reason(pet: PetWindow, key: str) -> str:
+    if key == "zoomies" and pet.desktop.locked:
+        return "请先解锁位置"
+    return pet.action_block_reason()
 
 
 def games(pet: PetWindow) -> tuple[Command, ...]:
@@ -64,6 +109,19 @@ def populate_menu(menu: QMenu, pet: PetWindow) -> None:
     group.setIcon(icon("paw"))
     for command in commands.values():
         add_action(group, command.title, command.symbol, command.run)
+    group.addMenu(sleep_menu(group, pet))
+
+    reason = pet.action_block_reason()
+    play = group.addMenu("自己玩")
+    play.setIcon(icon("play"))
+    for key, command in solo_actions(pet).items():
+        item = add_action(play, command.title, command.symbol, command.run)
+        item.setEnabled(not solo_block_reason(pet, key))
+
+    group = menu.addMenu(f"魔法 · {reason}" if reason else "魔法")
+    group.setIcon(icon("levitate", "#7258ba"))
+    for command in spells(pet):
+        add_action(group, command.title, command.symbol, command.run).setEnabled(not reason)
 
     reason = pet.game_block_reason()
     group = menu.addMenu(game_title(reason))

@@ -7,7 +7,7 @@ import random
 import sys
 import time
 
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -20,8 +20,9 @@ from PySide6.QtGui import (
     QRegion,
 )
 
-from .constants import EVENT_EFFECTS, POSES
+from .constants import EVENT_EFFECTS, POSES, SPELLS, TIMED_TRANSITIONS
 from .effects import EmotionMark, ParticleSystem
+from .magic import paint_spell
 from .motion import (
     BodyMotion,
     PoseLayer,
@@ -36,7 +37,18 @@ from .motion import (
     stride_motion,
     transition_spec,
 )
+from .sleep import SLEEP_POSES, turn_frames
+from .solo_ball import paint_solo_ball, solo_ball_motion
 from .sprites import ScaledSprites, load_sprites
+
+# Local coordinates on the visible face, relative to its sprite's opaque bounds.
+FACE_MARKS = {
+    "shy": ("blush", (0.26, 0.74), 0.34, 34),
+    "proud": ("crown", (0.5,), 0.055, 49),
+    "worried": ("sweat", (0.89,), 0.24, 28),
+    "doze": ("snot", (0.54,), 0.40, 27),
+}
+GESTURE_HEADROOM = {"listen": 9, "proud": 20, "surprised": 34}
 
 
 class PetAnimationMixin:
@@ -63,7 +75,7 @@ class PetAnimationMixin:
         self.particles.clear()
         self.floor_padding = max(6, round(10 * ratio))
         if self.perch is None:
-            bubble_height = max(36, round(52 * ratio))
+            bubble_height = max(42, round(52 * ratio))
             self.normal_height = (
                 self.pet_pixmap.height() + bubble_height + 20 + max(32, round(48 * ratio))
             )
@@ -95,8 +107,12 @@ class PetAnimationMixin:
             return self.peek_pixmap
         if self.state == "idle" and self.roam_until:
             return self._walk_pixmap()
-        if self.state == "fetch":
+        if self.state in {"fetch", "zoomies"}:
             return self._run_pixmap()
+        if self.state == "sleep":
+            frame = self.sprites.frames[SLEEP_POSES[self.sleep_pose].sprite]
+            if not frame.isNull():
+                return frame
         now = time.monotonic() if now is None else now
         return self.sprites.pose(self.state, now - self.state_since)
 
@@ -151,6 +167,20 @@ class PetAnimationMixin:
             self.pose_families.pop(transition.previous.cacheKey(), None)
         self._pose_transition = None
 
+    def _turn_in_sleep(self, pose: str, now: float) -> None:
+        previous, motion, interrupted = self._transition_source(now)
+        names = turn_frames(self.sleep_pose, pose)
+        self.sleep_pose = pose
+        if interrupted or self._active_pixmap(now) is previous:
+            self._begin_pose_transition(previous, motion, snapshot=interrupted, started=now)
+            return
+        self._clear_pose_transition()
+        frames = tuple(frame for name in names if not (frame := self.sprites.frames[name]).isNull())
+        self._pose_transition = PoseTransition(
+            previous, now, 0.40 + 0.23 * len(frames), "turn", motion, turn_frames=frames
+        )
+        self._update_mask()
+
     def _begin_pose_transition(
         self,
         previous: QPixmap,
@@ -196,7 +226,12 @@ class PetAnimationMixin:
             if progress >= 1.0:
                 self._clear_pose_transition()
             elif transition.style != "motion":
-                return transition.layers(current, self.sleep_pixmap, progress)
+                sleeping = None
+                for sprite in (transition.previous, current):
+                    if self.pose_families.get(sprite.cacheKey()) == "lie":
+                        sleeping = sprite
+                        break
+                return transition.layers(current, sleeping, progress)
         return self._loop_layers(current, now)
 
     def _loop_layers(self, current: QPixmap, now: float) -> tuple[PoseLayer, ...]:
@@ -322,6 +357,9 @@ class PetAnimationMixin:
         if self.state in {"lie", "sleep", "perch"}:
             width *= 1.14
             thickness *= 0.7
+        if self.state == "sleep":
+            bounds = self.pose_bounds[self._active_pixmap().cacheKey()]
+            width = bounds.width() * 0.76 * scale
         center = self.pet_x + self.pet_pixmap.width() / 2
         ground = self.normal_height - self.floor_padding + max(0, self._floor_y() - self.y())
         return QRectF(center - width / 2, ground - thickness / 2, width, thickness), opacity
@@ -355,7 +393,7 @@ class PetAnimationMixin:
         painter.restore()
 
     def _draw_emotion(self, painter: QPainter, now: float, bubble: QRectF | None = None) -> None:
-        if not self.settings.effects or self.emotion is None:
+        if not self.settings.effects or self.emotion is None or self._has_face_mark():
             return
         mark = self.emotion
         ratio = self.settings.scale / 100
@@ -374,12 +412,6 @@ class PetAnimationMixin:
             slide = smoothstep((now - mark.started) / 1.4)
             y = self.normal_height - self.floor_padding - bounds.height() * (0.58 - 0.13 * slide)
             size = max(10, round(18 * ratio))
-        elif mark.kind == "snot":
-            pixmap = self._active_pixmap(now)
-            bounds = self.pose_bounds[pixmap.cacheKey()]
-            center_x, center_y = self._pose_center(pixmap, 1, 1)
-            x = center_x - pixmap.width() / 2 + bounds.left() + bounds.width() * 0.14
-            y = center_y - pixmap.height() / 2 + bounds.top() + bounds.height() * 0.70
         elif mark.kind == "star":
             phase = (now - mark.started) * 6
             x += math.cos(phase) * 18 * ratio
@@ -404,11 +436,27 @@ class PetAnimationMixin:
         y -= (bounds.bottom() + 1 - pixmap.height() / 2) * y_scale
         return x, y
 
+    def _head_hit(self, point: QPointF) -> bool:
+        """Distinguish a head pat from a poke on a seated or side-facing dog."""
+        now = time.monotonic()
+        frame = self._active_pixmap(now)
+        bounds = self.pose_bounds[frame.cacheKey()]
+        family = self.pose_families[frame.cacheKey()]
+        motion = self._body_motion(now)
+        cx, cy = self._pose_center(frame, motion.x_scale, motion.y_scale)
+        x = ((point.x() - cx) / motion.x_scale + frame.width() / 2 - bounds.left()) / bounds.width()
+        y = (
+            (point.y() - cy - motion.y_offset) / motion.y_scale + frame.height() / 2 - bounds.top()
+        ) / bounds.height()
+        if family in {"sit", "peek", "air"}:
+            return 0.05 <= x <= 0.95 and 0 <= y <= 0.57
+        return family != "back" and 0 <= x <= 0.52 and 0 <= y <= (0.86 if family == "lie" else 0.52)
+
     def _bubble_rect(self, now: float | None = None) -> QRectF:
         now = time.monotonic() if now is None else now
         ratio = self.settings.scale / 100
         width = max(150, round(270 * ratio))
-        height = max(36, round(52 * ratio))
+        height = max(42, round(52 * ratio))
         # Generated poses have different transparent margins and visible
         # heights. Keep the bubble near the visible ears, not the PNG canvas.
         pixmap = self._active_pixmap(now)
@@ -421,8 +469,8 @@ class PetAnimationMixin:
             visible_height *= 1.01  # Leave room for the breathing animation.
         if self.state == "skip":
             visible_height += skip_headroom(now - self.state_since) * ratio
-        elif self.state == "listen":
-            visible_height += 9 * ratio
+        else:
+            visible_height += GESTURE_HEADROOM.get(self.state, 0) * ratio
         pet_top = self.normal_height - self.floor_padding - visible_height
         gap = 10 + max(6, round(8 * ratio))  # Tail plus a small gap above the ears.
         top = max(2, pet_top - gap - height)
@@ -430,7 +478,11 @@ class PetAnimationMixin:
 
     def _target_body_motion(self, now: float) -> BodyMotion:
         elapsed = now - self.state_since
-        if self.state == "fetch" or (self.state == "idle" and self.roam_until):
+        if self.state == "zoomies":
+            pose = self._zoomies_motion(now)
+        elif self.state == "solo_ball":
+            pose = solo_ball_motion(elapsed, self.settings.scale)
+        elif self.state == "fetch" or (self.state == "idle" and self.roam_until):
             running = self.state == "fetch"
             phase = self._run_phase() if running else self._walk_phase()
             pose = stride_motion(phase, self.settings.scale, self.direction, now, running=running)
@@ -468,14 +520,84 @@ class PetAnimationMixin:
         width = self.width() if self.perch else self.pet_pixmap.width()
         height = self.normal_height if self.perch else self.pet_pixmap.height()
         scale = min(area.width() / width, area.height() / height)
+        if self.settings.effects and self.state in SPELLS:
+            # Ease the camera out for the sky, and back to the usual paw anchor.
+            t = (now - self.state_since) / TIMED_TRANSITIONS[self.state][0]
+            zoom = smoothstep(t / 0.14) * smoothstep((1 - t) / 0.14)
+            fit = min(area.width() / 360, (area.height() + 25) / 380) * 100 / self.settings.scale
+            scale += (fit - scale) * zoom
+            area = area.adjusted(0, 0, 0, 12 * zoom)
         painter.save()
         painter.translate(area.center().x(), area.bottom())
         painter.scale(scale, scale)
         painter.translate(-self.width() / 2, self.floor_padding - self.normal_height)
-        self._paint_pose(painter, now, self._body_motion(now))
+        self._paint_character(painter, now, self._body_motion(now))
         painter.restore()
-        if self.settings.effects and self.emotion is not None:
+        if self.settings.effects and self.emotion is not None and not self._has_face_mark():
             self.emotion.paint(painter, now, area.right() - 18, area.top() + 5, 22)
+
+    def _has_face_mark(self) -> bool:
+        if self.emotion is None:
+            return False
+        if self.state == "sleep":
+            return self.emotion.kind == "snot"
+        return self.state in FACE_MARKS and self.emotion.kind == FACE_MARKS[self.state][0]
+
+    def _paint_spell_layer(
+        self, painter: QPainter, now: float, motion: BodyMotion, *, front: bool
+    ) -> None:
+        ratio = self.settings.scale / 100
+        phase = (now - self.state_since) / TIMED_TRANSITIONS[self.state][0]
+        painter.save()
+        painter.translate(self.width() / 2, self.normal_height - self.floor_padding)
+        painter.scale(ratio, ratio)
+        paint_spell(painter, self.state, phase, -motion.y_offset / ratio, front=front)
+        painter.restore()
+
+    def _paint_character(self, painter: QPainter, now: float, motion: BodyMotion) -> None:
+        """Keep decorative layers out of the snapshots used when interrupting a pose."""
+        casting = self.settings.effects and self.state in SPELLS
+        if casting:
+            self._paint_spell_layer(painter, now, motion, front=False)
+        self._paint_pose(painter, now, motion)
+        if self.state == "solo_ball":
+            paint_solo_ball(
+                painter,
+                now - self.state_since,
+                self.settings.scale,
+                self.width() / 2,
+                self.normal_height - self.floor_padding,
+            )
+        if casting:
+            self._paint_spell_layer(painter, now, motion, front=True)
+        if self.settings.effects and self._has_face_mark():
+            ratio = self.settings.scale / 100
+            sprite = self._active_pixmap(now)
+            if self.state == "sleep":
+                # A fresh bubble grows at the new nose once the dog has settled.
+                if self._pose_transition and self._pose_transition.style != "motion":
+                    ratio *= smoothstep((self._pose_transition.progress(now) - 0.74) / 0.26)
+                    if ratio < 0.1:
+                        return
+                pose = "prone" if sprite is self.sleep_pixmap else self.sleep_pose
+                x, y = SLEEP_POSES[pose].nose
+                xs, size = (x,), 28
+            else:
+                _, xs, y, size = FACE_MARKS[self.state]
+            bounds = self.pose_bounds[sprite.cacheKey()]
+            cx, cy = self._pose_center(sprite, motion.x_scale, motion.y_scale)
+            painter.save()
+            painter.translate(cx, cy + motion.y_offset)
+            painter.rotate(motion.tilt)
+            painter.scale(motion.x_scale, motion.y_scale)
+            painter.translate(
+                bounds.left() - sprite.width() / 2, bounds.top() - sprite.height() / 2
+            )
+            for x in xs:
+                self.emotion.paint(
+                    painter, now, bounds.width() * x, bounds.height() * y, round(size * ratio)
+                )
+            painter.restore()
 
     def _paint_pose(self, painter: QPainter, now: float, motion: BodyMotion) -> None:
         pixmap = self._active_pixmap(now)
@@ -517,7 +639,7 @@ class PetAnimationMixin:
                 return math.copysign(1, transition.motion.x_scale)
             return self._travel_facing_scale()
         if transition and layer is transition.via and layer is self.side_sit_pixmap:
-            if self.state == "fetch" or self.roam_until:
+            if self.state in {"fetch", "zoomies"} or self.roam_until:
                 return self._travel_facing_scale()
             if transition.motion:
                 return math.copysign(1, transition.motion.x_scale)
@@ -603,9 +725,9 @@ class PetAnimationMixin:
         now = time.monotonic()
         motion = self._body_motion(now)
         self._draw_shadow(painter, motion.y_offset)
-        self._paint_pose(painter, now, motion)
+        self._paint_character(painter, now, motion)
         speech = self.bubble if now < self.bubble_until else ""
-        if self.state == "sleep":
+        if self.state == "sleep" and not speech:
             speech = "Zzz…"
         show_particles = self.settings.effects and bool(self.particles.particles)
         bubble = (
@@ -634,7 +756,7 @@ class PetAnimationMixin:
         tail.lineTo(anchor + 19, rect.bottom())
         painter.drawPath(tail)
         font = QFont()
-        font.setPointSize(max(10, round(12 * self.settings.scale / 100)))
+        font.setPixelSize(max(13, round(16 * self.settings.scale / 100)))
         painter.setFont(font)
         painter.setPen(QColor("#6c4632"))
         painter.drawText(

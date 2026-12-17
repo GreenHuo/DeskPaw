@@ -99,7 +99,8 @@ class PetPlacementMixin:
             self.position_timer.start(500)
 
     def _save_position(self) -> None:
-        self.desktop.capture(self._screen(), self.pos(), QSize(self.width(), self.normal_height))
+        home = self._zoomies_home if self.state == "zoomies" else self.pos()
+        self.desktop.capture(self._screen(), home, QSize(self.width(), self.normal_height))
         self.desktop.perch_id = self.perch.identifier if self.perch else 0
         self.desktop.perch_pid = self.perch.pid if self.perch else 0
         self.desktop.perch_ratio = self.perch_ratio
@@ -119,6 +120,8 @@ class PetPlacementMixin:
         screens = QApplication.screens()
         if not screens:
             return
+        if self.state == "zoomies":
+            self._set_state("idle")
         self._cancel_game()
         self.drop_from_y = None
         self.dragging = False
@@ -134,6 +137,8 @@ class PetPlacementMixin:
         self._save_position()
 
     def _stop_movement(self) -> None:
+        if self.state == "zoomies":
+            self._set_state("idle")
         self._cancel_game()
         self.roam_until = 0
         self.drop_from_y = None

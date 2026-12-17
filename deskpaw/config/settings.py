@@ -12,6 +12,7 @@ from deskpaw.core.storage import read_json_object, write_json_object
 from .paths import settings_path
 
 MCP_SERVER_LIMIT = 12
+MAX_REST_MINUTES = 24 * 60
 
 
 @dataclass
@@ -139,12 +140,18 @@ class Settings:
     custom_prompt: str = ""
     mcp_servers: list[MCPServerConfig] = field(default_factory=list)
     mcp_http_servers: list[MCPHTTPServerConfig] = field(default_factory=list)
+    rest_reminders: bool = True
+    rest_minutes: int = 60
 
     @classmethod
     def load(cls, path: Path | None = None) -> Settings:
         path = path or settings_path()
         data = read_json_object(path)
         defaults = cls()
+        reminders = data.get("rest_reminders")
+        minutes = data.get("rest_minutes")
+        if type(minutes) is not int or not 1 <= minutes <= MAX_REST_MINUTES:
+            minutes = defaults.rest_minutes
         try:
             scale = max(30, min(120, int(data.get("scale", defaults.scale))))
             idle_seconds = max(15, min(600, int(data.get("idle_seconds", defaults.idle_seconds))))
@@ -158,6 +165,8 @@ class Settings:
             ambient_chatter=bool(data.get("ambient_chatter", defaults.ambient_chatter)),
             effects=bool(data.get("effects", defaults.effects)),
             idle_seconds=idle_seconds,
+            rest_reminders=reminders if isinstance(reminders, bool) else defaults.rest_reminders,
+            rest_minutes=minutes,
             pet_name=_text(data.get("pet_name"), defaults.pet_name, 40),
             owner_name=_text(data.get("owner_name"), "", 40),
             personality=_text(data.get("personality"), defaults.personality, 500),
